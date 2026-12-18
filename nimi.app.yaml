@@ -18,6 +18,7 @@ locales:
     summary: 本地优先的群组 AA 分账应用，内置精确结算算法、多币种换算以及按需 Nimi AI 记账解析与小票识别。
 app_access:
   - runtime.consume
+  - integration.consume
 ai_slots:
   - slot_id: assistant
     capability_contract: text.generate

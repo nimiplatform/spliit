@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
-import { ArrowRight, CheckCircle2, Sparkles } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowRight, BookOpenCheck, CheckCircle2, Sparkles } from 'lucide-react';
 import { getBalances, getSuggestedReimbursements, type Reimbursement } from '@/lib/balances';
+import { sendSettlementToEzBookkeeping } from '@/lib/nimi-ledger-integration';
 import type { Group } from '@/lib/types';
-import { cn, formatCurrency, getCurrencyFromGroup } from '@/lib/utils';
+import { amountAsDecimal, cn, formatCurrency, getCurrencyFromGroup } from '@/lib/utils';
 
 interface BalancesTabProps {
   group: Group;
@@ -26,8 +27,53 @@ export function BalancesTab({
     return Math.max(1, ...abs);
   }, [balances]);
 
+  const [ledgerBusyKey, setLedgerBusyKey] = useState<string | null>(null);
+  const [ledgerFeedback, setLedgerFeedback] = useState<
+    Record<string, { tone: 'ok' | 'info' | 'error'; text: string }>
+  >({});
+
   const participantName = (id: string) =>
     group.participants.find((p) => p.id === id)?.name ?? id;
+
+  const handleRecordInEzBookkeeping = async (reimbursement: Reimbursement, rowKey: string) => {
+    const fromName = participantName(reimbursement.from);
+    const toName = participantName(reimbursement.to);
+    const amountMajor = amountAsDecimal(reimbursement.amount, currency);
+    const currencyCode = currency.code || group.currencyCode || 'USD';
+    setLedgerBusyKey(rowKey);
+    setLedgerFeedback((prev) => {
+      const next = { ...prev };
+      delete next[rowKey];
+      return next;
+    });
+    const outcome = await sendSettlementToEzBookkeeping({
+      amountMajor,
+      currencyCode,
+      type: 'expense',
+      comment: `${group.name}: ${fromName} → ${toName}`,
+    });
+    setLedgerBusyKey(null);
+    if (outcome.status === 'connection-required') {
+      return;
+    }
+    if (outcome.status === 'completed') {
+      setLedgerFeedback((prev) => ({
+        ...prev,
+        [rowKey]: {
+          tone: 'ok',
+          text: `Recorded in ezBookkeeping (${outcome.entry.accountName})`,
+        },
+      }));
+    } else {
+      setLedgerFeedback((prev) => ({
+        ...prev,
+        [rowKey]: {
+          tone: outcome.status === 'failed' ? 'error' : 'info',
+          text: outcome.message,
+        },
+      }));
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -114,33 +160,63 @@ export function BalancesTab({
             {reimbursements.map((reimbursement, idx) => {
               const fromName = participantName(reimbursement.from);
               const toName = participantName(reimbursement.to);
+              const rowKey = `${reimbursement.from}-${reimbursement.to}-${idx}`;
+              const feedback = ledgerFeedback[rowKey];
+              const isBusy = ledgerBusyKey === rowKey;
               return (
                 <div
-                  key={`${reimbursement.from}-${reimbursement.to}-${idx}`}
+                  key={rowKey}
                   data-testid="reimbursement-row"
                   data-from={fromName}
                   data-to={toName}
-                  className="flex flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-2 py-3.5"
                 >
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <strong className="font-semibold">{fromName}</strong>
-                    <span className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)]">
-                      owes <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
-                    <strong className="font-semibold">{toName}</strong>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <strong className="font-semibold">{fromName}</strong>
+                      <span className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)]">
+                        owes <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
+                      <strong className="font-semibold">{toName}</strong>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+                      <span className="text-sm font-bold tabular-nums">
+                        {formatCurrency(currency, reimbursement.amount, locale)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="spliit-send-ezbookkeeping-btn"
+                        disabled={isBusy}
+                        onClick={() => void handleRecordInEzBookkeeping(reimbursement, rowKey)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-xs font-medium transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+                      >
+                        <BookOpenCheck className="h-3.5 w-3.5" />
+                        <span>{isBusy ? 'Recording…' : 'Record in ezBookkeeping'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onMarkReimbursementPaid(reimbursement)}
+                        className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+                      >
+                        Mark as paid
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between gap-3 sm:justify-end">
-                    <span className="text-sm font-bold tabular-nums">
-                      {formatCurrency(currency, reimbursement.amount, locale)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onMarkReimbursementPaid(reimbursement)}
-                      className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+                  {feedback && (
+                    <div
+                      data-testid="spliit-ledger-feedback"
+                      className={cn(
+                        'text-xs',
+                        feedback.tone === 'ok'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : feedback.tone === 'error'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-[var(--text-muted)]',
+                      )}
                     >
-                      Mark as paid
-                    </button>
-                  </div>
+                      {feedback.text}
+                    </div>
+                  )}
                 </div>
               );
             })}
