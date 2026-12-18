@@ -1,4 +1,4 @@
-import { Locale } from '@/i18n/request'
+import type { Locale } from '@/lib/types'
 import currencyList from './currency-data.json'
 
 export type Currency = {

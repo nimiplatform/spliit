@@ -1,5 +1,4 @@
-import { Participant } from '@/generated/prisma/browser'
-import { getGroupExpenses } from '@/lib/api'
+import type { Expense, Participant } from '@/lib/types'
 import { getExpenseShares } from '@/lib/shares'
 
 export type Balances = Record<
@@ -13,9 +12,16 @@ export type Reimbursement = {
   amount: number
 }
 
-export function getBalances(
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
-): Balances {
+export type BalanceExpense = Pick<
+  Expense,
+  'amount' | 'splitMode' | 'isReimbursement'
+> & {
+  id?: string | null
+  paidBy: Pick<Participant, 'id'> & { name?: string }
+  paidFor: { participant: Pick<Participant, 'id'> & { name?: string }; shares: number }[]
+}
+
+export function getBalances(expenses: BalanceExpense[]): Balances {
   const balances: Balances = {}
 
   for (const expense of expenses) {

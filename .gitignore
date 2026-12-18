@@ -1,53 +1,28 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
 # dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.js
-.yarn/install-state.gz
 
-# testing
-/coverage
+# build & pack outputs
+dist/
+dist-web/
+dist-mobile/
+dist-electron/
+dist-electron-package/
+build/
+coverage/
+*.nimiapp
 
-# next.js
-/.next/
-/out/
+# caches & local state
+**/.vite/
+.turbo/
+.nimi/local/
+.local/
+.tmp/
 
-# production
-/build
-
-# misc
+# env & misc
 .DS_Store
 *.pem
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# local env files
 .env*.local
 *.env
-!scripts/build.env
-
-# vercel
-.vercel
-
-# typescript
 *.tsbuildinfo
-next-env.d.ts
-
-# db
-postgres-data
-
-# prisma generated client (regenerated via `prisma generate`)
-/src/generated
-
-# playwright
-/test-results/
-/playwright-report/
-/blob-report/
-/playwright/.cache/
-
-# performance suite output (perf/run.ts)
-/perf-report.json

@@ -1,4 +1,4 @@
-import { RecurrenceRule, SplitMode } from '@/generated/prisma/browser'
+import { RecurrenceRule, SplitMode } from '@/lib/types'
 import Decimal from 'decimal.js'
 import * as z from 'zod'
 

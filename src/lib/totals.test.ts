@@ -1,3 +1,4 @@
+import type { Expense, SplitMode } from '@/lib/types'
 import { getBalances } from './balances'
 import {
   calculateShare,
@@ -13,9 +14,6 @@ import {
   getTotalGroupSpending,
 } from './totals'
 
-type Expense = Parameters<typeof getTotalGroupSpending>[0][number]
-type SplitMode = Expense['splitMode']
-
 const SPLIT_MODES: SplitMode[] = [
   'EVENLY',
   'BY_SHARES',
@@ -23,7 +21,11 @@ const SPLIT_MODES: SplitMode[] = [
   'BY_AMOUNT',
 ]
 
-function makeExpense(partial: Partial<Expense>): Expense {
+function makeExpense(
+  partial: Partial<Omit<Expense, 'paidFor'>> & {
+    paidFor?: Array<{ participant: { id: string; name: string }; shares: number }>
+  },
+): Expense {
   return {
     id: 'expense',
     title: 'Expense',

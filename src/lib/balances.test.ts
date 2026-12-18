@@ -1,8 +1,5 @@
-import { getGroupExpenses } from '@/lib/api'
+import type { Expense } from '@/lib/types'
 import { getBalances, getSuggestedReimbursements } from './balances'
-
-type Expenses = NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>
-type Expense = Expenses[number]
 
 function expense(
   paidBy: string,

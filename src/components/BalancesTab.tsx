@@ -1,0 +1,152 @@
+import { useMemo } from 'react';
+import { ArrowRight, CheckCircle2, Sparkles } from 'lucide-react';
+import { getBalances, getSuggestedReimbursements, type Reimbursement } from '@/lib/balances';
+import type { Group } from '@/lib/types';
+import { cn, formatCurrency, getCurrencyFromGroup } from '@/lib/utils';
+
+interface BalancesTabProps {
+  group: Group;
+  locale: string;
+  onMarkReimbursementPaid: (reimbursement: Reimbursement) => void;
+  onOpenSettlementAi: () => void;
+}
+
+export function BalancesTab({
+  group,
+  locale,
+  onMarkReimbursementPaid,
+  onOpenSettlementAi,
+}: BalancesTabProps) {
+  const currency = useMemo(() => getCurrencyFromGroup(group), [group]);
+  const balances = useMemo(() => getBalances(group.expenses), [group.expenses]);
+  const reimbursements = useMemo(() => getSuggestedReimbursements(balances), [balances]);
+
+  const maxBalance = useMemo(() => {
+    const abs = Object.values(balances).map((b) => Math.abs(b.total));
+    return Math.max(1, ...abs);
+  }, [balances]);
+
+  const participantName = (id: string) =>
+    group.participants.find((p) => p.id === id)?.name ?? id;
+
+  return (
+    <div className="space-y-6">
+      {/* Bidirectional Spliit Balance Bars */}
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <div className="mb-4">
+          <h2 className="text-base font-semibold">Balances</h2>
+          <p className="text-xs text-[var(--text-muted)]">
+            Each member&apos;s net position across all recorded expenses and reimbursements.
+          </p>
+        </div>
+        <div className="space-y-1 text-sm">
+          {group.participants.map((participant) => {
+            const entry = balances[participant.id] ?? { paid: 0, paidFor: 0, total: 0 };
+            const total = entry.total;
+            const isCredit = total >= 0;
+            const barWidth = `${Math.min(100, (Math.abs(total) / maxBalance) * 100)}%`;
+
+            return (
+              <div
+                key={participant.id}
+                data-testid="balance-row"
+                data-participant={participant.name}
+                className={cn('flex items-center py-1', !isCredit && 'flex-row-reverse')}
+              >
+                <div className={cn('w-1/2 px-3 py-1.5 font-medium', isCredit && 'text-right')}>
+                  <div>{participant.name}</div>
+                  <div className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
+                    paid {formatCurrency(currency, entry.paid, locale)} · share{' '}
+                    {formatCurrency(currency, entry.paidFor, locale)}
+                  </div>
+                </div>
+                <div className={cn('relative h-9 w-1/2', !isCredit && 'text-right')}>
+                  <div className="relative z-20 flex h-full items-center px-2.5 font-semibold tabular-nums">
+                    <span className={cn(!isCredit && 'ml-auto')}>
+                      {total > 0 ? '+' : ''}
+                      {formatCurrency(currency, total, locale)}
+                    </span>
+                  </div>
+                  {total !== 0 && (
+                    <div
+                      className={cn(
+                        'absolute top-1 z-10 h-7 border transition-all',
+                        isCredit
+                          ? 'left-0 rounded-r-lg border-emerald-300 bg-emerald-200/80 dark:border-emerald-700 dark:bg-emerald-900/70'
+                          : 'right-0 rounded-l-lg border-rose-300 bg-rose-200/80 dark:border-rose-700 dark:bg-rose-900/70',
+                      )}
+                      style={{ width: barWidth }}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Suggested Reimbursements */}
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-base font-semibold">Suggested Reimbursements</h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Minimum transfers to bring every member&apos;s balance to exactly zero.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSettlementAi}
+            className="inline-flex items-center gap-1.5 self-start rounded-lg border border-emerald-600/30 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Draft Settlement Message</span>
+          </button>
+        </div>
+
+        {reimbursements.length === 0 ? (
+          <div className="flex items-center gap-2 rounded-lg bg-emerald-50/70 px-4 py-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>Everyone is completely settled up. No transfers needed!</span>
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--border)]">
+            {reimbursements.map((reimbursement, idx) => {
+              const fromName = participantName(reimbursement.from);
+              const toName = participantName(reimbursement.to);
+              return (
+                <div
+                  key={`${reimbursement.from}-${reimbursement.to}-${idx}`}
+                  data-testid="reimbursement-row"
+                  data-from={fromName}
+                  data-to={toName}
+                  className="flex flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <strong className="font-semibold">{fromName}</strong>
+                    <span className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)]">
+                      owes <ArrowRight className="h-3.5 w-3.5" />
+                    </span>
+                    <strong className="font-semibold">{toName}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 sm:justify-end">
+                    <span className="text-sm font-bold tabular-nums">
+                      {formatCurrency(currency, reimbursement.amount, locale)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onMarkReimbursementPaid(reimbursement)}
+                      className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+                    >
+                      Mark as paid
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

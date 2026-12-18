@@ -1,0 +1,57 @@
+schema_version: 2
+app_id: io.github.nimiplatform.spliit
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+public_slug: spliit
+routing_mode: spa
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: Spliit
+    summary: Local-first group expense splitting with exact settlement math, multi-currency conversion, and on-demand Nimi AI parsing and receipt OCR.
+  zh:
+    display_name: Spliit 分账助手
+    summary: 本地优先的群组 AA 分账应用，内置精确结算算法、多币种换算以及按需 Nimi AI 记账解析与小票识别。
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: assistant
+    capability_contract: text.generate
+    label: Expense & Settlement Assistant
+    description: Parses natural-language expense descriptions into structured Spliit splits and drafts group settlement messages.
+    required: true
+  - slot_id: ocr
+    capability_contract: document.ocr
+    label: Receipt Scanner
+    description: Extracts text and totals from receipt photos into the expense parser.
+    required: false
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+metadata:
+  icon: assets/icon.png
+  author: Nimi Platform (adapted from Spliit by Sebastien Castiel)
+  homepage_url: https://github.com/nimiplatform/spliit
+  support_url: https://github.com/nimiplatform/spliit/issues
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4431
+  web:
+    command: pnpm run dev:web-renderer
+    local_port: 4431

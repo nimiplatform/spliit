@@ -1,5 +1,4 @@
-import type { RecurrenceRule } from '@/generated/prisma/client'
-import { getGroupExpenses } from '@/lib/api'
+import type { Expense, RecurrenceRule } from '@/lib/types'
 import { getExpenseShares, getParticipantShare, ShareInput } from '@/lib/shares'
 
 /**
@@ -23,7 +22,7 @@ export function filterExpensesByDateRange<T extends { expenseDate: Date }>(
 }
 
 export function getTotalGroupSpending(
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
+  expenses: Pick<Expense, 'amount' | 'isReimbursement'>[],
 ): number {
   return expenses.reduce(
     (total, expense) =>
@@ -34,7 +33,7 @@ export function getTotalGroupSpending(
 
 export function getTotalActiveUserPaidFor(
   activeUserId: string | null,
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
+  expenses: Pick<Expense, 'amount' | 'isReimbursement' | 'paidBy'>[],
 ): number {
   return expenses.reduce(
     (total, expense) =>
@@ -45,12 +44,13 @@ export function getTotalActiveUserPaidFor(
   )
 }
 
-type Expense = NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>[number]
-
 type SplittableExpense = Pick<
   Expense,
-  'amount' | 'paidFor' | 'splitMode' | 'isReimbursement'
-> & { id?: string | null }
+  'amount' | 'splitMode' | 'isReimbursement'
+> & {
+  id?: string | null
+  paidFor: { participant: { id: string }; shares: number }[]
+}
 
 /**
  * Maps an expense into the shape {@link getExpenseShares} takes. The id decides
@@ -88,7 +88,7 @@ export function calculateShare(
 
 export function getTotalActiveUserShare(
   activeUserId: string | null,
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
+  expenses: SplittableExpense[],
 ): number {
   // Every share is a whole number of minor units, so the sum needs no rounding
   // — rounding it here is what used to make the totals disagree with balances.
@@ -111,7 +111,7 @@ export type CategorySpending = {
  * of zero are dropped and the result is sorted from highest to lowest spend.
  */
 export function getSpendingByCategory(
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
+  expenses: Pick<Expense, 'amount' | 'category' | 'isReimbursement'>[],
 ): CategorySpending[] {
   const byCategory = new Map<number, CategorySpending>()
 
@@ -194,7 +194,7 @@ export type ParticipantSpending = {
  */
 export function getSpendingByParticipant(
   participants: { id: string; name: string }[],
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
+  expenses: (SplittableExpense & Pick<Expense, 'paidBy'>)[],
 ): ParticipantSpending[] {
   const totals = new Map<
     string,
@@ -248,7 +248,7 @@ export type MonthlySpending = {
  * continuously. Sorted chronologically.
  */
 export function getSpendingOverTime(
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
+  expenses: Pick<Expense, 'amount' | 'expenseDate' | 'isReimbursement'>[],
 ): MonthlySpending[] {
   const totals = new Map<string, number>()
   for (const expense of expenses) {
@@ -293,7 +293,7 @@ export type SpendingSummary = {
  * many there are, the average and largest expense, and the active date span.
  */
 export function getSpendingSummary(
-  expenses: NonNullable<Awaited<ReturnType<typeof getGroupExpenses>>>,
+  expenses: Pick<Expense, 'amount' | 'expenseDate' | 'isReimbursement' | 'title'>[],
 ): SpendingSummary {
   const relevant = expenses.filter((expense) => !expense.isReimbursement)
   const expenseCount = relevant.length
