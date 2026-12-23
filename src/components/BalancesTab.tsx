@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, BookOpenCheck, CheckCircle2, Sparkles } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, CheckCircle2, ShieldAlert, Sparkles } from 'lucide-react';
 import { getBalances, getSuggestedReimbursements, type Reimbursement } from '@/lib/balances';
 import { sendSettlementToEzBookkeeping } from '@/lib/nimi-ledger-integration';
+import { isDemoGroup } from '@/lib/store';
 import type { Group } from '@/lib/types';
 import { amountAsDecimal, cn, formatCurrency, getCurrencyFromGroup } from '@/lib/utils';
 
@@ -10,6 +11,7 @@ interface BalancesTabProps {
   locale: string;
   onMarkReimbursementPaid: (reimbursement: Reimbursement) => void;
   onOpenSettlementAi: () => void;
+  onCreateRealGroup?: () => void;
 }
 
 export function BalancesTab({
@@ -17,7 +19,9 @@ export function BalancesTab({
   locale,
   onMarkReimbursementPaid,
   onOpenSettlementAi,
+  onCreateRealGroup,
 }: BalancesTabProps) {
+  const demo = isDemoGroup(group);
   const currency = useMemo(() => getCurrencyFromGroup(group), [group]);
   const balances = useMemo(() => getBalances(group.expenses), [group.expenses]);
   const reimbursements = useMemo(() => getSuggestedReimbursements(balances), [balances]);
@@ -36,6 +40,18 @@ export function BalancesTab({
     group.participants.find((p) => p.id === id)?.name ?? id;
 
   const handleRecordInEzBookkeeping = async (reimbursement: Reimbursement, rowKey: string) => {
+    // Defense-in-depth: UI disables button for demo groups AND integration fails closed too.
+    if (isDemoGroup(group)) {
+      setLedgerFeedback((prev) => ({
+        ...prev,
+        [rowKey]: {
+          tone: 'error',
+          text: 'Demo preview records are isolated and cannot be sent to ezBookkeeping. Create or connect a real group first.',
+        },
+      }));
+      return;
+    }
+
     const fromName = participantName(reimbursement.from);
     const toName = participantName(reimbursement.to);
     const amountMajor = amountAsDecimal(reimbursement.amount, currency);
@@ -47,6 +63,7 @@ export function BalancesTab({
       return next;
     });
     const outcome = await sendSettlementToEzBookkeeping({
+      group,
       amountMajor,
       currencyCode,
       type: 'expense',
@@ -68,7 +85,7 @@ export function BalancesTab({
       setLedgerFeedback((prev) => ({
         ...prev,
         [rowKey]: {
-          tone: outcome.status === 'failed' ? 'error' : 'info',
+          tone: outcome.status === 'failed' || outcome.status === 'blocked-demo' ? 'error' : 'info',
           text: outcome.message,
         },
       }));
@@ -77,6 +94,35 @@ export function BalancesTab({
 
   return (
     <div className="space-y-6">
+      {demo && (
+        <div
+          data-testid="demo-ledger-blocked-banner"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/60 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 dark:border-amber-600/50 dark:bg-amber-950/35 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div>
+              <strong className="font-semibold">Demo Preview — External Ledger Sync Blocked</strong>
+              <p className="mt-0.5 opacity-90">
+                Sample records in this demo group are strictly isolated and cannot be posted to
+                ezBookkeeping or external ledgers. Create a real group or connect a self-hosted
+                Spliit server to record live settlements.
+              </p>
+            </div>
+          </div>
+          {onCreateRealGroup && (
+            <button
+              type="button"
+              onClick={onCreateRealGroup}
+              className="shrink-0 rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500"
+            >
+              Create Real Group
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Bidirectional Spliit Balance Bars */}
       <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
         <div className="mb-4">
@@ -186,12 +232,24 @@ export function BalancesTab({
                       <button
                         type="button"
                         data-testid="spliit-send-ezbookkeeping-btn"
-                        disabled={isBusy}
+                        data-demo-blocked={demo ? 'true' : 'false'}
+                        disabled={isBusy || demo}
+                        title={
+                          demo
+                            ? 'Blocked for Demo Preview groups. Create or connect a real group first.'
+                            : 'Record settlement in ezBookkeeping'
+                        }
                         onClick={() => void handleRecordInEzBookkeeping(reimbursement, rowKey)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-xs font-medium transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-xs font-medium transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
                       >
                         <BookOpenCheck className="h-3.5 w-3.5" />
-                        <span>{isBusy ? 'Recording…' : 'Record in ezBookkeeping'}</span>
+                        <span>
+                          {demo
+                            ? 'Demo Blocked (Real Groups Only)'
+                            : isBusy
+                              ? 'Recording…'
+                              : 'Record in ezBookkeeping'}
+                        </span>
                       </button>
                       <button
                         type="button"

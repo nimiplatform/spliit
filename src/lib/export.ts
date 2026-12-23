@@ -1,5 +1,5 @@
 import { getExpenseShares } from './shares';
-import { deserializeGroups, serializeGroups } from './store';
+import { deserializeGroups, filterRealGroups, isDemoGroup, serializeGroups } from './store';
 import type { Group } from './types';
 import { formatAmountAsDecimal, getCurrencyFromGroup } from './utils';
 
@@ -70,6 +70,7 @@ export function buildGroupJson(group: Group): string {
   return JSON.stringify(
     {
       format: 'spliit-local-v1',
+      isDemo: isDemoGroup(group),
       exportedAt: new Date().toISOString(),
       group: serialized,
     },
@@ -78,12 +79,20 @@ export function buildGroupJson(group: Group): string {
   );
 }
 
-export function buildWorkspaceJson(groups: Group[]): string {
+/**
+ * Exports workspace groups to JSON. Excludes demo preview groups by default
+ * so demo records never leak into real backups.
+ */
+export function buildWorkspaceJson(
+  groups: Group[],
+  options: { readonly includeDemo?: boolean } = {},
+): string {
+  const targetGroups = options.includeDemo ? groups : filterRealGroups(groups);
   return JSON.stringify(
     {
       format: 'spliit-workspace-v1',
       exportedAt: new Date().toISOString(),
-      groups: serializeGroups(groups),
+      groups: serializeGroups(targetGroups),
     },
     null,
     2,

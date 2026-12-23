@@ -1,28 +1,27 @@
 # Spliit
 
-Split travel, roommate, and shared group expenses with exact minor-unit settlement math—completely local-first with zero account wall.
+Split travel, roommate, and shared group expenses with exact minor-unit settlement math—supporting isolated local groups, demo preview, and real self-hosted Spliit `/api/trpc` server sync.
 
 ## What you can do today
 
-- **Open and split right away**: Launch straight into an interactive starter group (*Tokyo Weekend Trip*) or create your own group with custom participants and any ISO-4217 currency.
-- **Record flexible splits**: Split expenses evenly, by exact amounts, by percentages, or by weighted shares—all computed with Spliit's Hamilton apportionment engine so balances always sum to zero without stranded cents.
-- **Settle up cleanly**: Inspect net balances and minimal suggested reimbursements, then record repayments in one click with **Mark as Paid**.
-- **Track stats & export**: Review spending totals, category breakdowns, per-participant contributions, and monthly trends, or export any group to CSV or JSON.
+- **Try the isolated demo or create a real group**: Launch directly into the clearly badged **Demo Preview** (*Tokyo Weekend Trip*) or click **New Group** to create a real local group with custom participants and any ISO-4217 currency.
+- **Strict Demo vs. Real Ledger Isolation**: Demo preview groups (`isDemo: true`) are strictly isolated and **fail-closed blocked** from posting settlements to `ezBookkeeping`, uploading to Nimi PC backup, or mixing into workspace backups. Create or connect a real group before syncing settlements to external ledgers.
+- **Connect to a real self-hosted Spliit server**: In **Settings → Self-Hosted Spliit Server** (or **New Group → Connect Server**), enter your self-hosted Spliit URL and Group ID (or create a new shared group on the server) to read, sync, and create real expenses via Spliit's `/api/trpc` API across multiple participants.
+- **Record flexible splits & settle up**: Split expenses evenly, by exact amounts, by percentages, or by weighted shares—computed with Spliit's Hamilton apportionment engine so balances always sum to zero without stranded cents. Record repayments with **Mark as Paid** or send real-group settlements to `ezBookkeeping`.
 - **Use Nimi AI on demand**:
-  - **AI Split Assistant**: Describe an expense in plain language (for example, *"Alice paid ¥18,600 for izakaya dinner for Alice, Bob, and Carol; Bob didn't drink so Alice and Carol split ¥4,200 sake"*) to draft a structured Spliit split ready to add in one click.
-  - **Settlement Summary**: Generate a friendly, shareable group-chat settlement message grounded directly in the exact suggested reimbursements.
-  - **Receipt Scanner (optional)**: Upload a receipt image to extract text with Nimi Document OCR into the expense parser.
+  - **AI Split Assistant**: Parse natural-language expense descriptions into structured Spliit splits or draft shareable settlement messages grounded in exact suggested transfers (`assistant` slot).
+  - **Receipt Scanner (optional)**: Upload a receipt image to extract text with Nimi Document OCR (`ocr` slot) into the expense parser.
 
 ## Setup and sign-in
 
-- No sign-in or Nimi PC connection is required to create groups, add expenses, calculate balances, view stats, or export CSV/JSON.
-- AI expense parsing, settlement drafting, receipt OCR, and optional Nimi PC backup connect on demand when you trigger those actions. Model choices are managed in Nimi Center (`assistant` text slot required for AI drafting; `ocr` slot optional for receipt scanning).
+- No sign-in or Nimi PC connection is required to create local groups, add expenses, calculate balances, connect to a self-hosted Spliit server, or export CSV/JSON.
+- AI expense parsing, settlement drafting, receipt OCR, `ezBookkeeping` ledger recording, and optional Nimi PC backup connect on demand when triggered.
 
-## Data and storage
+## Data, account isolation, and storage
 
-- Groups, expenses, and activity logs are stored locally in your browser's `localStorage` so your books stay intact offline and across reloads.
-- If you choose **Save to Nimi PC** or **Load from Nimi PC** in Group Settings, your group archive is written to or read from Nimi Runtime private JSON storage (`spliit/v1/groups.json`) only when you click those actions.
-- No third-party analytics, telemetry, or external PostgreSQL/S3 servers are used.
+- Local groups are stored per Nimi account view (`snapshot.view.viewKey`) separately from guest preview storage—signing out or switching accounts never mixes Account A's groups into Account B's storage or Nimi PC backup, and never deletes persisted local groups on sign-out or transient disconnect.
+- Only non-demo real groups can be saved to Nimi PC storage (`spliit/v1/groups.json`) or sent to `ezBookkeeping`.
+- Connecting to a self-hosted Spliit instance communicates directly with the server URL you configure via standard `/api/trpc` HTTP endpoints. In browser Hosted Web mode, the self-hosted Spliit instance must permit CORS for browser requests.
 
 ## Limits and help
 

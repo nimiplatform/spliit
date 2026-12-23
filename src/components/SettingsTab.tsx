@@ -1,11 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   Download,
+  Globe,
   HardDriveDownload,
   HardDriveUpload,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
+  ShieldAlert,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -18,7 +21,11 @@ import {
   triggerTextDownload,
 } from '@/lib/export';
 import { loadGroupsFromNimiPc, saveGroupsToNimiPc } from '@/lib/nimi-storage';
-import type { UpsertGroupInput } from '@/lib/store';
+import {
+  fetchRemoteSpliitGroup,
+  parseSpliitGroupTarget,
+} from '@/lib/spliit-trpc-client';
+import { filterRealGroups, isDemoGroup, type UpsertGroupInput } from '@/lib/store';
 import type { Group } from '@/lib/types';
 
 interface SettingsTabProps {
@@ -28,6 +35,7 @@ interface SettingsTabProps {
   onDeleteGroup: (groupId: string) => void;
   onImportGroups: (imported: Group[]) => void;
   onReplaceAllGroups: (groups: Group[]) => void;
+  onSyncRemoteGroup: (remoteGroup: Group) => void;
   onResetDemo: () => void;
   pcStorageStatus: string | null;
   onSetPcStorageStatus: (msg: string | null) => void;
@@ -40,10 +48,14 @@ export function SettingsTab({
   onDeleteGroup,
   onImportGroups,
   onReplaceAllGroups,
+  onSyncRemoteGroup,
   onResetDemo,
   pcStorageStatus,
   onSetPcStorageStatus,
 }: SettingsTabProps) {
+  const demo = isDemoGroup(group);
+  const realGroups = useMemo(() => filterRealGroups(allGroups), [allGroups]);
+
   const [name, setName] = useState(group.name);
   const [information, setInformation] = useState(group.information ?? '');
   const [currencyCode, setCurrencyCode] = useState(group.currencyCode ?? '');
@@ -54,8 +66,17 @@ export function SettingsTab({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [storageBusy, setStorageBusy] = useState<'save' | 'load' | null>(null);
   const [importMessage, setImportMessage] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [remoteUrlInput, setRemoteUrlInput] = useState(group.remoteSource?.serverUrl ?? '');
+  const [remoteGroupIdInput, setRemoteGroupIdInput] = useState(
+    group.remoteSource?.remoteGroupId ?? '',
+  );
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const [remoteStatus, setRemoteStatus] = useState<{ tone: 'ok' | 'error'; text: string } | null>(
+    null,
+  );
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const currencies = useMemo(() => defaultCurrencyList('en-US'), []);
 
   const handleSave = (e: React.FormEvent) => {
@@ -80,17 +101,27 @@ export function SettingsTab({
   const handleExportCsv = () => {
     const csv = buildGroupCsv(group);
     const slug = group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'spliit-group';
-    triggerTextDownload(`${slug}-expenses.csv`, csv, 'text/csv;charset=utf-8');
+    const prefix = demo ? 'demo-preview-' : '';
+    triggerTextDownload(`${prefix}${slug}-expenses.csv`, csv, 'text/csv;charset=utf-8');
   };
 
   const handleExportGroupJson = () => {
     const json = buildGroupJson(group);
     const slug = group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'spliit-group';
-    triggerTextDownload(`${slug}.json`, json, 'application/json;charset=utf-8');
+    const prefix = demo ? 'demo-preview-' : '';
+    triggerTextDownload(`${prefix}${slug}.json`, json, 'application/json;charset=utf-8');
   };
 
   const handleExportWorkspaceJson = () => {
-    triggerTextDownload('spliit-workspace.json', buildWorkspaceJson(allGroups), 'application/json;charset=utf-8');
+    if (realGroups.length === 0) {
+      setImportMessage('No real groups to export. Demo preview groups are excluded from workspace backups.');
+      return;
+    }
+    triggerTextDownload(
+      'spliit-real-groups.json',
+      buildWorkspaceJson(allGroups),
+      'application/json;charset=utf-8',
+    );
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -107,13 +138,44 @@ export function SettingsTab({
     }
   };
 
+  const handleConnectRemoteServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRemoteBusy(true);
+    setRemoteStatus(null);
+    try {
+      const target = parseSpliitGroupTarget(remoteUrlInput, remoteGroupIdInput);
+      const fetched = await fetchRemoteSpliitGroup({
+        serverUrl: target.serverUrl,
+        groupId: target.groupId,
+      });
+      onSyncRemoteGroup(fetched);
+      setRemoteUrlInput(target.serverUrl);
+      setRemoteGroupIdInput(target.groupId);
+      setRemoteStatus({
+        tone: 'ok',
+        text: `Connected to "${fetched.name}" (${fetched.expenses.length} expenses synced from ${target.serverUrl}).`,
+      });
+    } catch (err) {
+      setRemoteStatus({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Failed to connect to Spliit server.',
+      });
+    } finally {
+      setRemoteBusy(false);
+    }
+  };
+
   const handleSaveToNimiPc = async () => {
     setStorageBusy('save');
     onSetPcStorageStatus(null);
     try {
       const res = await saveGroupsToNimiPc(allGroups);
-      if (res.status === 'saved') {
-        onSetPcStorageStatus(`Saved ${allGroups.length} group(s) to Nimi PC (${res.sizeBytes} bytes).`);
+      if (res.status === 'blocked-demo') {
+        onSetPcStorageStatus(res.message);
+      } else if (res.status === 'saved') {
+        onSetPcStorageStatus(
+          `Saved ${res.savedCount} real group(s) to Nimi PC (${res.sizeBytes} bytes; demo groups excluded).`,
+        );
       }
     } catch (err) {
       onSetPcStorageStatus(err instanceof Error ? err.message : 'Failed to save to Nimi PC.');
@@ -129,7 +191,7 @@ export function SettingsTab({
       const res = await loadGroupsFromNimiPc();
       if (res.status === 'loaded') {
         onReplaceAllGroups(res.groups);
-        onSetPcStorageStatus(`Loaded ${res.groups.length} group(s) from Nimi PC.`);
+        onSetPcStorageStatus(`Loaded ${res.groups.length} real group(s) from Nimi PC.`);
       } else if (res.status === 'not-found') {
         onSetPcStorageStatus('No saved Spliit backup found on Nimi PC yet.');
       }
@@ -142,6 +204,95 @@ export function SettingsTab({
 
   return (
     <div className="space-y-6">
+      {demo && (
+        <div
+          data-testid="settings-demo-isolation-notice"
+          className="flex items-start gap-2.5 rounded-xl border border-amber-400/60 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 dark:border-amber-600/50 dark:bg-amber-950/35 dark:text-amber-200"
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div>
+            <strong className="font-semibold">Demo Preview Group</strong> — This starter group is
+            isolated on your device and is automatically excluded from ezBookkeeping sync, Nimi PC
+            backup, and real workspace exports.
+          </div>
+        </div>
+      )}
+
+      {/* Real Self-Hosted Spliit /api/trpc Server Connector */}
+      <form
+        onSubmit={handleConnectRemoteServer}
+        data-testid="spliit-remote-connector"
+        className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-1.5 text-base font-semibold">
+              <Globe className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Self-Hosted Spliit Server (/api/trpc)</span>
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Connect to a real self-hosted Spliit instance to sync shared multi-user groups and
+              expenses via its standard <code>/api/trpc</code> endpoints.
+            </p>
+          </div>
+          {group.origin === 'remote' && group.remoteSource && (
+            <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              Connected
+            </span>
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Spliit Server URL (or full /groups/ URL)</span>
+            <input
+              type="url"
+              value={remoteUrlInput}
+              onChange={(e) => setRemoteUrlInput(e.target.value)}
+              placeholder="https://spliit.example.com"
+              data-testid="spliit-remote-url-input"
+              required
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-emerald-600"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Group ID (optional if pasted in URL)</span>
+            <input
+              type="text"
+              value={remoteGroupIdInput}
+              onChange={(e) => setRemoteGroupIdInput(e.target.value)}
+              placeholder="e.g. abc123XYZ"
+              data-testid="spliit-remote-groupid-input"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-emerald-600"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="submit"
+            disabled={remoteBusy}
+            data-testid="spliit-connect-remote-btn"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${remoteBusy ? 'animate-spin' : ''}`} />
+            <span>{remoteBusy ? 'Syncing…' : 'Connect & Sync Group'}</span>
+          </button>
+          {remoteStatus && (
+            <span
+              data-testid="spliit-remote-status"
+              className={`text-xs ${
+                remoteStatus.tone === 'ok'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {remoteStatus.text}
+            </span>
+          )}
+        </div>
+      </form>
+
       {/* Group metadata & participants */}
       <form
         onSubmit={handleSave}
@@ -259,7 +410,8 @@ export function SettingsTab({
         <div>
           <h2 className="text-base font-semibold">Export &amp; Import</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Download spreadsheet-ready CSV reports or portable JSON backups.
+            Download spreadsheet-ready CSV reports or portable JSON backups. Workspace exports
+            automatically exclude Demo Preview groups.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -283,11 +435,12 @@ export function SettingsTab({
           </button>
           <button
             type="button"
+            disabled={realGroups.length === 0}
             onClick={handleExportWorkspaceJson}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-2 text-sm font-medium hover:bg-[var(--surface-muted)]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-2 text-sm font-medium hover:bg-[var(--surface-muted)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Download className="h-4 w-4" />
-            Export All Groups
+            Export Real Groups ({realGroups.length})
           </button>
           <button
             type="button"
@@ -308,25 +461,30 @@ export function SettingsTab({
         {importMessage && <p className="text-xs text-[var(--text-muted)]">{importMessage}</p>}
       </section>
 
-      {/* Optional on-demand Nimi PC Backup (non-intrusive, strictly inside Settings) */}
+      {/* Optional on-demand Nimi PC Backup (real non-demo groups only) */}
       <section className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
         <div>
           <h2 className="text-base font-semibold">Nimi PC Backup</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Groups stay in local browser storage automatically. Optionally save or restore your
-            groups with your Nimi PC storage on demand.
+            Groups are isolated per Nimi account in local storage. Only real (non-demo) groups can
+            be saved to your Nimi PC backup.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={storageBusy !== null}
+            disabled={storageBusy !== null || realGroups.length === 0}
+            data-demo-blocked={realGroups.length === 0 ? 'true' : 'false'}
             onClick={handleSaveToNimiPc}
             data-testid="nimi-spliit-save-pc-btn"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-2 text-sm font-medium hover:bg-[var(--surface-muted)] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-2 text-sm font-medium hover:bg-[var(--surface-muted)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <HardDriveUpload className="h-4 w-4" />
-            {storageBusy === 'save' ? 'Saving...' : 'Save to Nimi PC'}
+            {storageBusy === 'save'
+              ? 'Saving...'
+              : realGroups.length === 0
+                ? 'Save to Nimi PC (Create Real Group First)'
+                : `Save ${realGroups.length} Real Group(s) to Nimi PC`}
           </button>
           <button
             type="button"

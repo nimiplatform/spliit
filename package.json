@@ -14,6 +14,7 @@
     "dev:web-renderer": "node node_modules/vite/bin/vite.js",
     "build": "vite build",
     "build:web": "vite build --outDir dist-web",
+    "build:web:release": "vite build --mode web-release",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test:app": "vitest run",
@@ -34,8 +35,8 @@
     "tailwind-merge": "^3.0.0",
     "ts-pattern": "^5.9.0",
     "zod": "^4.0.0",
-    "@nimiplatform/sdk": "^0.26.0",
-    "@nimiplatform/app-shell": "^0.26.0"
+    "@nimiplatform/sdk": "^0.27.1",
+    "@nimiplatform/app-shell": "^0.28.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -51,7 +52,7 @@
     "typescript": "^6.0.3",
     "vite": "^8.4.2",
     "vitest": "^5.1.2",
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.1",
     "@nimiplatform/nimi-coding": "^0.7.1"
   }
 }

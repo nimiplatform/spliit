@@ -1,6 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NimiRequireRuntimeResult, NimiShellElement } from '@nimiplatform/app-shell';
+import type {
+  NimiAppSessionSnapshot,
+  NimiRequireRuntimeResult,
+  NimiShellElement,
+} from '@nimiplatform/app-shell';
 
 const mocks = vi.hoisted(() => ({
   requireNimiRuntime: vi.fn<(...args: unknown[]) => Promise<NimiRequireRuntimeResult>>(),
@@ -44,16 +48,68 @@ import {
   NIMI_PC_GROUPS_PATH,
   saveGroupsToNimiPc,
 } from '@/lib/nimi-storage';
-import { createStarterGroups } from '@/lib/store';
+import { createNewGroup, createStarterGroups, isDemoGroup } from '@/lib/store';
 import { SplitMode } from '@/lib/types';
 
-function createMockShellElement(): NimiShellElement {
-  return document.createElement('nimi-shell') as unknown as NimiShellElement;
+function makeSnapshot(options: {
+  identityStatus?: 'checking' | 'signed-out' | 'unavailable' | 'signed-in';
+  viewKey?: string | null;
+  connected?: boolean;
+  revoked?: boolean;
+}): NimiAppSessionSnapshot {
+  const identityStatus = options.identityStatus ?? 'signed-out';
+  const viewKey = options.viewKey ?? null;
+  const revoked = options.revoked ?? false;
+  const fakeScope = options.connected
+    ? ({
+        viewKey: viewKey ?? 'view-1',
+        signal: new AbortController().signal,
+        features: {},
+        client: {},
+      } as never)
+    : null;
+  return {
+    identity:
+      identityStatus === 'signed-in'
+        ? {
+            status: 'signed-in',
+            user: { displayName: 'Member', accountId: viewKey ?? 'acct-1' },
+            viewKey: viewKey ?? 'view-1',
+            signal: new AbortController().signal,
+          }
+        : { status: identityStatus },
+    runtime: fakeScope
+      ? { status: 'connected', scope: fakeScope }
+      : { status: 'disconnected' },
+    busy: 'none',
+    issue: null,
+    pendingRevocation: false,
+    revoked,
+    view: viewKey ? { viewKey, scope: fakeScope } : null,
+    webView: viewKey ? { viewKey, scope: fakeScope } : null,
+  };
+}
+
+function createMockShellElement(): NimiShellElement & {
+  snapshot?: NimiAppSessionSnapshot;
+  dispatchSnapshot: (snapshot: NimiAppSessionSnapshot) => void;
+} {
+  const el = document.createElement('nimi-shell') as unknown as NimiShellElement & {
+    snapshot?: NimiAppSessionSnapshot;
+    dispatchSnapshot: (snapshot: NimiAppSessionSnapshot) => void;
+  };
+  el.snapshot = makeSnapshot({});
+  el.dispatchSnapshot = (snapshot: NimiAppSessionSnapshot) => {
+    el.snapshot = snapshot;
+    el.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot } }));
+  };
+  return el;
 }
 
 describe('Spliit Nimi AI parser & settlement grounding', () => {
   it('parses natural-language izakaya sake uneven split into exact minor-unit shares', () => {
     const [group] = createStarterGroups();
+    expect(isDemoGroup(group)).toBe(true);
     const aiOutput = [
       'Split ¥14,400 food evenly (¥4,800 each) and ¥4,200 sake between Alice and Carol (¥2,100 each).',
       '```json',
@@ -101,7 +157,6 @@ describe('Spliit Nimi AI parser & settlement grounding', () => {
     expect(messages[1].text).toContain('Tokyo Weekend Trip');
     expect(messages[1].text).toContain('Exact Suggested Transfers:');
     expect(messages[1].text).toContain('Keep it brief');
-    // Verify sum of net balances is exactly 0
     const netSum = Object.values(balances).reduce((acc, b) => acc + b.total, 0);
     expect(netSum).toBe(0);
   });
@@ -117,7 +172,7 @@ describe('Spliit Nimi AI parser & settlement grounding', () => {
   });
 });
 
-describe('Nimi Runtime streaming, cancellation, OCR, and storage', () => {
+describe('Nimi Runtime streaming, cancellation, OCR, and demo-isolated storage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
@@ -141,6 +196,40 @@ describe('Nimi Runtime streaming, cancellation, OCR, and storage', () => {
 
     expect(res).toEqual({ status: 'connection-required' });
     expect(onDelta).not.toHaveBeenCalled();
+  });
+
+  it('fails explicitly when stream truncates without emitting a completed event', async () => {
+    mocks.requireNimiRuntime.mockResolvedValue({
+      ok: true,
+      scope: {
+        viewKey: 'v1',
+        signal: new AbortController().signal,
+        features: {} as never,
+        client: {
+          ai: {
+            text: {
+              streamTurn: vi.fn().mockResolvedValue({
+                cancel: vi.fn().mockResolvedValue(undefined),
+                async *[Symbol.asyncIterator]() {
+                  yield { type: 'delta', sequence: '1', traceId: 't1', itemIndex: 0, text: 'Partial' };
+                },
+              }),
+            },
+          },
+        } as never,
+      },
+    });
+
+    const res = await streamAssistantTurn({
+      feature: 'AI Expense Parser',
+      messages: [{ role: 'user', text: 'Test' }],
+      onDelta: vi.fn(),
+    });
+    expect(res).toEqual({
+      status: 'failed',
+      message: 'Model stream ended before completing a response.',
+      text: 'Partial',
+    });
   });
 
   it('streams deltas and calls stream.cancel() when caller signal or scope.signal aborts', async () => {
@@ -186,7 +275,6 @@ describe('Nimi Runtime streaming, cancellation, OCR, and storage', () => {
       signal: userAbort.signal,
       onDelta: (chunk) => {
         chunks.push(chunk);
-        // Abort via scope.signal right after first delta
         scopeAbort.abort();
         releaseSecondChunk();
       },
@@ -252,7 +340,6 @@ describe('Nimi Runtime streaming, cancellation, OCR, and storage', () => {
     });
 
     const file = new File([new Uint8Array([137, 80, 78, 71])], 'receipt.png', { type: 'image/png' });
-    // Polyfill arrayBuffer if jsdom File lacks it
     if (typeof file.arrayBuffer !== 'function') {
       Object.defineProperty(file, 'arrayBuffer', {
         value: async () => new Uint8Array([137, 80, 78, 71]).buffer,
@@ -262,8 +349,20 @@ describe('Nimi Runtime streaming, cancellation, OCR, and storage', () => {
     expect(res).toEqual({ status: 'completed', text: 'SUSHI ¥8,400' });
   });
 
-  it('normalizes JSON on Nimi PC save and handles BridgeError not-found cleanly on load', async () => {
-    const groups = createStarterGroups();
+  it('blocks demo-only Nimi PC upload fail-closed, uploads ONLY real groups when mixed, and handles BridgeError not-found', async () => {
+    const demoGroups = createStarterGroups();
+    const realGroup = createNewGroup({
+      name: 'Berlin Apartment',
+      currencyCode: 'EUR',
+      participants: [{ name: 'Mia' }, { name: 'Leo' }],
+    });
+
+    // 1. Demo-only groups are blocked BEFORE requireNimiRuntime is called
+    const demoBlocked = await saveGroupsToNimiPc(demoGroups);
+    expect(demoBlocked.status).toBe('blocked-demo');
+    expect(mocks.requireNimiRuntime).not.toHaveBeenCalled();
+
+    // 2. Mixed [demo, real] uploads ONLY realGroup (zero demo leakage!)
     const writeJson = vi.fn().mockResolvedValue({ value: {}, sizeBytes: 1024 });
     const bridgeNotFoundError = Object.assign(new Error('not-found'), { code: 'not-found' });
     const readJson = vi.fn().mockRejectedValue(bridgeNotFoundError);
@@ -273,7 +372,7 @@ describe('Nimi Runtime streaming, cancellation, OCR, and storage', () => {
     mocks.requireNimiRuntime.mockResolvedValue({
       ok: true,
       scope: {
-        viewKey: 'v1',
+        viewKey: 'view-account-a',
         signal: new AbortController().signal,
         features: {} as never,
         client: {
@@ -286,34 +385,50 @@ describe('Nimi Runtime streaming, cancellation, OCR, and storage', () => {
       },
     });
 
-    const saveRes = await saveGroupsToNimiPc(groups);
+    const saveRes = await saveGroupsToNimiPc([...demoGroups, realGroup]);
     expect(saveRes.status).toBe('saved');
+    if (saveRes.status === 'saved') {
+      expect(saveRes.savedCount).toBe(1);
+    }
     expect(writeJson).toHaveBeenCalledTimes(1);
     expect(writeJson.mock.calls[0][0]).toBe(NIMI_PC_GROUPS_PATH);
-    // Normalized payload must contain plain ISO strings (no Date instances)
-    const savedPayload = writeJson.mock.calls[0][1] as { groups: Array<{ createdAt: unknown }> };
+    const savedPayload = writeJson.mock.calls[0][1] as {
+      ownerViewKey: string;
+      groups: Array<{ name: string; isDemo: boolean; createdAt: unknown }>;
+    };
+    expect(savedPayload.ownerViewKey).toBe('view-account-a');
+    expect(savedPayload.groups).toHaveLength(1);
+    expect(savedPayload.groups[0].name).toBe('Berlin Apartment');
+    expect(savedPayload.groups[0].isDemo).toBe(false);
     expect(typeof savedPayload.groups[0].createdAt).toBe('string');
 
     const loadRes = await loadGroupsFromNimiPc();
     expect(loadRes).toEqual({ status: 'not-found' });
   });
 
-  it('exports exact CSV shares and round-trips workspace JSON', () => {
-    const groups = createStarterGroups();
-    const csv = buildGroupCsv(groups[0]);
+  it('exports exact CSV shares and excludes demo groups from real workspace JSON by default', () => {
+    const demoGroups = createStarterGroups();
+    const realGroup = createNewGroup({
+      name: 'Ski Weekend',
+      currencyCode: 'USD',
+      participants: [{ name: 'Alice' }, { name: 'Bob' }],
+    });
+
+    const csv = buildGroupCsv(demoGroups[0]);
     expect(csv).toContain('Shinjuku Izakaya Dinner');
     expect(csv).toContain('6900,4800,6900');
 
-    const exported = buildWorkspaceJson(groups);
-    const reimported = parseImportedGroupsJson(exported);
+    // Default workspace export excludes demo preview group!
+    const exportedRealOnly = buildWorkspaceJson([...demoGroups, realGroup]);
+    const reimported = parseImportedGroupsJson(exportedRealOnly);
     expect(reimported).toHaveLength(1);
-    expect(reimported[0].name).toBe('Tokyo Weekend Trip');
-    expect(reimported[0].expenses).toHaveLength(groups[0].expenses.length);
+    expect(reimported[0].name).toBe('Ski Weekend');
+    expect(isDemoGroup(reimported[0])).toBe(false);
   });
 });
 
-describe('Spliit App UI: passive startup, AI apply flow, and transient disconnect preservation', () => {
-  let shellEl: NimiShellElement;
+describe('Spliit App UI: App Shell 0.28.0 lifecycle, account isolation, and demo ledger guard', () => {
+  let shellEl: ReturnType<typeof createMockShellElement>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -328,46 +443,150 @@ describe('Spliit App UI: passive startup, AI apply flow, and transient disconnec
     shellEl.remove();
   });
 
-  it('boots passively without calling requireNimiRuntime and preserves all expenses across transient disconnect', async () => {
+  it('badges demo preview, blocks ezBookkeeping in demo mode, and unlocks it only for real groups', () => {
     render(<App />);
 
-    // Cold launch immediately shows starter group with zero login wall & zero startup runtime prompt
+    // Cold launch shows isolated Demo Preview badge & zero startup requireNimiRuntime calls
     expect(screen.getByTestId('active-group-title')).toHaveTextContent('Tokyo Weekend Trip');
-    expect(screen.getAllByTestId('expense-row')).toHaveLength(4);
+    expect(screen.getByTestId('demo-mode-badge')).toBeInTheDocument();
     expect(mocks.requireNimiRuntime).not.toHaveBeenCalled();
 
-    // Add a new local expense
+    // Balances tab in Demo Preview MUST disable ezBookkeeping button & show blocked banner
+    fireEvent.click(screen.getByTestId('tab-balances'));
+    expect(screen.getByTestId('demo-ledger-blocked-banner')).toBeInTheDocument();
+    const demoLedgerBtns = screen.getAllByTestId('spliit-send-ezbookkeeping-btn');
+    expect(demoLedgerBtns.length).toBeGreaterThan(0);
+    for (const btn of demoLedgerBtns) {
+      expect(btn).toBeDisabled();
+      expect(btn).toHaveAttribute('data-demo-blocked', 'true');
+    }
+
+    // Create a REAL group -> add an expense -> ezBookkeeping button unlocks cleanly!
+    fireEvent.click(screen.getByTestId('new-group-btn'));
+    fireEvent.change(screen.getByTestId('new-group-name-input'), {
+      target: { value: 'Real Offsite Ledger' },
+    });
+    fireEvent.click(screen.getByTestId('create-group-submit-btn'));
+
+    expect(screen.getByTestId('active-group-title')).toHaveTextContent('Real Offsite Ledger');
+    expect(screen.queryByTestId('demo-mode-badge')).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId('add-expense-btn'));
     fireEvent.change(screen.getByTestId('expense-title-input'), {
-      target: { value: 'Ramen Lunch' },
+      target: { value: 'Team Lunch' },
     });
     fireEvent.change(screen.getByTestId('expense-amount-input'), {
-      target: { value: '3600' },
+      target: { value: '90.00' },
     });
     fireEvent.click(screen.getByTestId('expense-save-btn'));
 
-    expect(screen.getAllByTestId('expense-row')).toHaveLength(5);
-    expect(screen.getByText('Ramen Lunch')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('tab-balances'));
+    expect(screen.queryByTestId('demo-ledger-blocked-banner')).not.toBeInTheDocument();
+    const realLedgerBtns = screen.getAllByTestId('spliit-send-ezbookkeeping-btn');
+    expect(realLedgerBtns.length).toBeGreaterThan(0);
+    expect(realLedgerBtns[0]).not.toBeDisabled();
+    expect(realLedgerBtns[0]).toHaveAttribute('data-demo-blocked', 'false');
+  });
 
-    // Simulate transient disconnect (nimi:scope-change with scope: null, retained: true)
+  it('isolates localStorage per snapshot.view.viewKey, preserves data on transient disconnect, and prevents cross-account leakage on sign-out/revocation/switch', () => {
+    render(<App />);
+
+    // 1. Account A signs in
+    act(() => {
+      shellEl.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'signed-in',
+          viewKey: 'view-account-A',
+          connected: true,
+        }),
+      );
+    });
+
+    // Account A creates a private real group
+    fireEvent.click(screen.getByTestId('new-group-btn'));
+    fireEvent.change(screen.getByTestId('new-group-name-input'), {
+      target: { value: 'Account A Private Books' },
+    });
+    fireEvent.click(screen.getByTestId('create-group-submit-btn'));
+    expect(screen.getByTestId('active-group-title')).toHaveTextContent('Account A Private Books');
+
+    // 2. Same-view transient disconnect (viewKey unchanged, connected=false, revoked=false) preserves active group
     const onAbort = vi.fn();
     const onCleared = vi.fn();
     const detach = attachPassiveNimiLifecycle({
       onAbortInFlightWork: onAbort,
       onAccountSessionCleared: onCleared,
     });
-
-    shellEl.dispatchEvent(
-      new CustomEvent('nimi:scope-change', {
-        detail: { scope: null, viewKey: 'v1', retained: true, reason: 'transient-disconnect' },
-      }),
-    );
-
-    // Must abort in-flight work ONLY, must NOT treat as signed-out, must NOT wipe expenses!
-    expect(onAbort).toHaveBeenCalledTimes(1);
+    act(() => {
+      shellEl.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'signed-in',
+          viewKey: 'view-account-A',
+          connected: false,
+          revoked: false,
+        }),
+      );
+    });
     expect(onCleared).not.toHaveBeenCalled();
-    expect(screen.getAllByTestId('expense-row')).toHaveLength(5);
-    expect(screen.getByText('Ramen Lunch')).toBeInTheDocument();
+    expect(screen.getByTestId('active-group-title')).toHaveTextContent('Account A Private Books');
+
+    // 3. snapshot.view === null with identity unavailable must NOT be treated as revocation
+    act(() => {
+      shellEl.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'unavailable',
+          viewKey: null,
+          connected: false,
+          revoked: false,
+        }),
+      );
+    });
+    expect(onCleared).not.toHaveBeenCalled();
+    expect(screen.getByTestId('active-group-title')).toHaveTextContent('Account A Private Books');
+
+    // 4. Account switch to Account B isolates storage immediately (Account B MUST NOT see Account A's books!)
+    act(() => {
+      shellEl.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'signed-in',
+          viewKey: 'view-account-B',
+          connected: true,
+          revoked: false,
+        }),
+      );
+    });
+    expect(screen.getByTestId('active-group-title')).toHaveTextContent('Tokyo Weekend Trip');
+    const switcherOptionsB = Array.from(
+      (screen.getByTestId('group-switcher') as HTMLSelectElement).options,
+    ).map((o) => o.text);
+    expect(switcherOptionsB.join(' ')).not.toContain('Account A Private Books');
+
+    // 5. Revocation switches back to guest WITHOUT deleting Account A's persisted storage
+    act(() => {
+      shellEl.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'signed-out',
+          viewKey: null,
+          connected: false,
+          revoked: true,
+        }),
+      );
+    });
+    expect(onCleared).toHaveBeenCalled();
+    expect(screen.getByTestId('active-group-title')).toHaveTextContent('Tokyo Weekend Trip');
+
+    // 6. Account A signs back in -> Account A's local persisted books are still safely intact!
+    act(() => {
+      shellEl.dispatchSnapshot(
+        makeSnapshot({
+          identityStatus: 'signed-in',
+          viewKey: 'view-account-A',
+          connected: true,
+          revoked: false,
+        }),
+      );
+    });
+    expect(screen.getByTestId('active-group-title')).toHaveTextContent('Account A Private Books');
     detach();
   });
 

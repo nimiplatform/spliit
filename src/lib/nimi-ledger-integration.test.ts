@@ -4,9 +4,54 @@ import {
   EZBOOKKEEPING_RECORD_OPERATION,
   sendSettlementToEzBookkeeping,
 } from './nimi-ledger-integration';
+import { createNewGroup, createStarterGroups, DEMO_GROUP_ID } from './store';
 
-describe('Spliit -> ezBookkeeping Nimi integration.consume', () => {
-  it('discovers ezBookkeeping in catalog, invokes ledger.record_transaction, and returns recorded entry', async () => {
+describe('Spliit -> ezBookkeeping Nimi integration.consume & fail-closed demo isolation', () => {
+  it('BLOCKS demo preview groups fail-closed BEFORE calling requireNimiRuntime or ezBookkeeping', async () => {
+    const [demoGroup] = createStarterGroups();
+    const requireRuntimeFn = vi.fn();
+
+    // 1. Explicit starter demo group (isDemo: true, origin: 'demo')
+    const blockedStarter = await sendSettlementToEzBookkeeping({
+      group: demoGroup!,
+      amountMajor: 48.5,
+      currencyCode: 'JPY',
+      comment: 'Tokyo Weekend Trip: Bob → Alice',
+      requireRuntimeFn,
+    });
+    expect(blockedStarter.status).toBe('blocked-demo');
+    expect(requireRuntimeFn).not.toHaveBeenCalled();
+
+    // 2. Legacy unflagged demo group ID (grp_tokyo_weekend without isDemo field)
+    const blockedLegacyId = await sendSettlementToEzBookkeeping({
+      group: { id: DEMO_GROUP_ID },
+      amountMajor: 100,
+      currencyCode: 'JPY',
+      comment: 'Legacy demo settlement',
+      requireRuntimeFn,
+    });
+    expect(blockedLegacyId.status).toBe('blocked-demo');
+    expect(requireRuntimeFn).not.toHaveBeenCalled();
+
+    // 3. Any custom group with isDemo: true
+    const blockedCustomDemo = await sendSettlementToEzBookkeeping({
+      group: { id: 'grp_sandbox', isDemo: true, origin: 'local' },
+      amountMajor: 25,
+      currencyCode: 'USD',
+      comment: 'Sandbox settlement',
+      requireRuntimeFn,
+    });
+    expect(blockedCustomDemo.status).toBe('blocked-demo');
+    expect(requireRuntimeFn).not.toHaveBeenCalled();
+  });
+
+  it('discovers ezBookkeeping in catalog, invokes ledger.record_transaction for REAL groups, and returns recorded entry', async () => {
+    const realGroup = createNewGroup({
+      name: 'Lisbon Team Offsite',
+      currencyCode: 'USD',
+      participants: [{ name: 'Alice' }, { name: 'Bob' }],
+    });
+
     const invoke = vi.fn(async () => ({
       callId: 'call-99',
       status: 'accepted',
@@ -25,19 +70,21 @@ describe('Spliit -> ezBookkeeping Nimi integration.consume', () => {
         accountId: 'acc-1',
         accountName: 'Personal Wallet',
         categoryName: 'Food & Drink / Dining',
-        comment: '[Spliit] Tokyo Trip: Bob → Alice',
+        comment: '[Spliit] Lisbon Team Offsite: Bob → Alice',
       }),
       errorCode: '',
     }));
 
     const outcome = await sendSettlementToEzBookkeeping({
+      group: realGroup,
       amountMajor: 48.5,
       currencyCode: 'USD',
-      comment: 'Tokyo Trip: Bob → Alice',
+      comment: 'Lisbon Team Offsite: Bob → Alice',
       requireRuntimeFn: async () =>
         ({
           ok: true,
           scope: {
+            viewKey: 'view-real-1',
             signal: new AbortController().signal,
             client: {
               integration: {
@@ -73,7 +120,14 @@ describe('Spliit -> ezBookkeeping Nimi integration.consume', () => {
   });
 
   it('reports permission-required when ezBookkeeping is online without standing permission', async () => {
+    const realGroup = createNewGroup({
+      name: 'Apartment 4B',
+      currencyCode: 'USD',
+      participants: [{ name: 'Alex' }, { name: 'Sam' }],
+    });
+
     const outcome = await sendSettlementToEzBookkeeping({
+      group: realGroup,
       amountMajor: 20,
       currencyCode: 'USD',
       comment: 'Lunch split',
@@ -81,6 +135,7 @@ describe('Spliit -> ezBookkeeping Nimi integration.consume', () => {
         ({
           ok: true,
           scope: {
+            viewKey: 'view-real-1',
             signal: new AbortController().signal,
             client: {
               integration: {

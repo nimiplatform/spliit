@@ -50,6 +50,30 @@ metadata:
   author: Nimi Platform (adapted from Spliit by Sebastien Castiel)
   homepage_url: https://github.com/nimiplatform/spliit
   support_url: https://github.com/nimiplatform/spliit/issues
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: private
+    commercial_features: []
+    sensitive_data_categories:
+      - financial
+  high_impact_decision_uses: []
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4431

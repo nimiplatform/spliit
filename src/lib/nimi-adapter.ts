@@ -4,6 +4,7 @@ import {
   isNimiSlotReady,
   requireNimiRuntime,
   waitForNimiShell,
+  type NimiAppSessionSnapshot,
   type NimiShellElement,
   type NimiShellSlotState,
 } from '@nimiplatform/app-shell';
@@ -44,7 +45,8 @@ export type StreamAssistantResult =
 
 /**
  * Streams a text generation turn on demand through Nimi Runtime using the
- * declared `assistant` slot. Aborts cleanly on both caller signal AND scope.signal.
+ * declared `assistant` slot. Aborts cleanly on both caller signal AND scope.signal,
+ * and fails explicitly if the stream ends without a `completed` terminal event.
  */
 export async function streamAssistantTurn(
   options: StreamAssistantOptions,
@@ -99,9 +101,14 @@ export async function streamAssistantTurn(
         return { status: 'completed', text: fullText };
       }
     }
-    return aborted
-      ? { status: 'canceled', text: fullText }
-      : { status: 'completed', text: fullText };
+    if (aborted || options.signal?.aborted || scope.signal.aborted) {
+      return { status: 'canceled', text: fullText };
+    }
+    return {
+      status: 'failed',
+      message: 'Model stream ended before completing a response.',
+      text: fullText,
+    };
   } catch (error) {
     if (aborted || options.signal?.aborted || scope.signal.aborted) {
       return { status: 'canceled', text: fullText };
@@ -268,61 +275,113 @@ export async function extractReceiptTextWithOcr(
 }
 
 export interface NimiLifecycleCallbacks {
-  /** Called on scope loss (including transient disconnect) ONLY to cancel in-flight AI work. */
+  /** Called on connection drop, revocation, sign-out, or account switch to cancel in-flight AI/OCR work. */
   onAbortInFlightWork: () => void;
-  /** Called ONLY on genuine revocation or explicit sign-out (never transient disconnect). */
+  /** Called ONLY on genuine revocation, explicit sign-out, or account switch (NEVER transient disconnect). */
   onAccountSessionCleared?: () => void;
+  /** Called when the active stable account view (`snapshot.view?.viewKey ?? null`) switches. */
+  onViewKeyChange?: (viewKey: string | null) => void;
 }
 
 /**
- * Passively attaches lifecycle listeners to the single sibling `<nimi-shell>`.
- * NEVER calls `requireNimiRuntime` on startup, NEVER clears local user groups/expenses
- * on transient disconnect (`nimi:scope-change({ scope: null, retained: true })`).
+ * Passively tracks App Shell 0.28.0 session snapshots via `snapshot.revoked` and
+ * `snapshot.view?.viewKey`:
+ * - NEVER calls `requireNimiRuntime` on startup.
+ * - NEVER treats `snapshot.view === null` alone (e.g. `checking` or `unavailable`) as revocation.
+ * - Same-view transient disconnect (`view.viewKey` stable, `scope === null`, `revoked === false`)
+ *   preserves active groups, expenses, and account storage scope.
+ * - Genuine revocation (`snapshot.revoked === true`), true sign-out
+ *   (`identity.status === 'signed-out'`), or account switch (`viewKey` changes A -> B)
+ *   aborts in-flight AI/OCR work, clears private remote caches, and switches to the
+ *   isolated storage scope without deleting any persisted local user groups.
  */
 export function attachPassiveNimiLifecycle(callbacks: NimiLifecycleCallbacks): () => void {
   let disposed = false;
   let boundShell: NimiShellElement | null = null;
+  let activeViewKey: string | null = null;
+  let wasConnected = false;
 
-  const onScopeChange = (event: Event) => {
-    const detail = (
-      event as CustomEvent<{
-        scope: unknown | null;
-        retained?: boolean;
-        reason?: string;
-      }>
-    ).detail;
-    if (!detail || detail.scope === null) {
+  const applySnapshot = (snapshot: NimiAppSessionSnapshot) => {
+    const nextViewKey = snapshot.view?.viewKey ?? null;
+    const isConnected = snapshot.view?.scope !== null && snapshot.view?.scope !== undefined;
+
+    if (snapshot.revoked) {
+      const hadView = activeViewKey !== null;
+      activeViewKey = null;
+      wasConnected = false;
       callbacks.onAbortInFlightWork();
-      if (
-        detail?.retained === false &&
-        (detail.reason === 'signed-out' || detail.reason === 'revoked')
-      ) {
-        callbacks.onAccountSessionCleared?.();
-      }
-    }
-  };
-
-  const onDisconnected = (event: Event) => {
-    const detail = (
-      event as CustomEvent<{ manual?: boolean; retained?: boolean }>
-    ).detail;
-    callbacks.onAbortInFlightWork();
-    if (detail?.retained === false && detail?.manual === true) {
       callbacks.onAccountSessionCleared?.();
+      if (hadView) {
+        callbacks.onViewKeyChange?.(null);
+      }
+      return;
+    }
+
+    if (activeViewKey !== null && nextViewKey !== activeViewKey) {
+      if (nextViewKey !== null) {
+        // Account / view switch (A -> B): isolate storage & clear private caches immediately
+        activeViewKey = nextViewKey;
+        wasConnected = isConnected;
+        callbacks.onAbortInFlightWork();
+        callbacks.onAccountSessionCleared?.();
+        callbacks.onViewKeyChange?.(nextViewKey);
+        return;
+      }
+      // `snapshot.view === null` alone is NOT revocation.
+      if (snapshot.identity.status === 'signed-out') {
+        activeViewKey = null;
+        wasConnected = false;
+        callbacks.onAbortInFlightWork();
+        callbacks.onAccountSessionCleared?.();
+        callbacks.onViewKeyChange?.(null);
+      } else if (wasConnected) {
+        wasConnected = false;
+        callbacks.onAbortInFlightWork();
+      }
+      return;
+    }
+
+    if (activeViewKey === null && nextViewKey !== null) {
+      activeViewKey = nextViewKey;
+      wasConnected = isConnected;
+      callbacks.onViewKeyChange?.(nextViewKey);
+      return;
+    }
+
+    // Same-view transient disconnect: abort only in-flight network requests, preserve view & drafts
+    if (nextViewKey !== null && !isConnected && wasConnected) {
+      wasConnected = false;
+      callbacks.onAbortInFlightWork();
+      return;
+    }
+
+    wasConnected = isConnected;
+  };
+
+  const onStateChange = (event: Event) => {
+    const snapshot = (event as CustomEvent<{ snapshot?: NimiAppSessionSnapshot }>).detail?.snapshot;
+    if (snapshot) {
+      applySnapshot(snapshot);
     }
   };
 
-  const onRevoked = () => {
-    callbacks.onAbortInFlightWork();
-    callbacks.onAccountSessionCleared?.();
+  const onReady = (event: Event) => {
+    const snapshot =
+      (event as CustomEvent<{ snapshot?: NimiAppSessionSnapshot }>).detail?.snapshot ??
+      boundShell?.snapshot;
+    if (snapshot) {
+      applySnapshot(snapshot);
+    }
   };
 
   const bind = (shell: NimiShellElement) => {
     if (disposed || boundShell) return;
     boundShell = shell;
-    shell.addEventListener('nimi:scope-change', onScopeChange);
-    shell.addEventListener('nimi:disconnected', onDisconnected);
-    shell.addEventListener('nimi:revoked', onRevoked);
+    shell.addEventListener('nimi:state-change', onStateChange);
+    shell.addEventListener('nimi:ready', onReady);
+    if (shell.snapshot) {
+      applySnapshot(shell.snapshot);
+    }
   };
 
   const existing = getNimiShell();
@@ -339,9 +398,8 @@ export function attachPassiveNimiLifecycle(callbacks: NimiLifecycleCallbacks): (
   return () => {
     disposed = true;
     if (boundShell) {
-      boundShell.removeEventListener('nimi:scope-change', onScopeChange);
-      boundShell.removeEventListener('nimi:disconnected', onDisconnected);
-      boundShell.removeEventListener('nimi:revoked', onRevoked);
+      boundShell.removeEventListener('nimi:state-change', onStateChange);
+      boundShell.removeEventListener('nimi:ready', onReady);
       boundShell = null;
     }
   };

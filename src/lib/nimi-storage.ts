@@ -1,5 +1,5 @@
 import { isNimiConnectionRequiredResult, requireNimiRuntime } from '@nimiplatform/app-shell';
-import { deserializeGroups, serializeGroups } from './store';
+import { deserializeGroups, filterRealGroups, serializeGroups } from './store';
 import type { Group } from './types';
 
 export const NIMI_PC_GROUPS_PATH = 'spliit/v1/groups.json';
@@ -47,7 +47,8 @@ export function isNotFoundError(error: unknown): boolean {
 }
 
 export type NimiSaveResult =
-  | { status: 'saved'; sizeBytes: number; savedAt: string }
+  | { status: 'saved'; sizeBytes: number; savedAt: string; savedCount: number }
+  | { status: 'blocked-demo'; message: string }
   | { status: 'connection-required' };
 
 export type NimiLoadResult =
@@ -55,7 +56,20 @@ export type NimiLoadResult =
   | { status: 'not-found' }
   | { status: 'connection-required' };
 
+/**
+ * Uploads ONLY real (non-demo) groups to Nimi PC private storage.
+ * Fails closed before requesting runtime access when only demo groups exist.
+ */
 export async function saveGroupsToNimiPc(groups: Group[]): Promise<NimiSaveResult> {
+  const realGroups = filterRealGroups(groups);
+  if (realGroups.length === 0) {
+    return {
+      status: 'blocked-demo',
+      message:
+        'Demo preview groups are never uploaded to Nimi PC. Create or connect a real group first.',
+    };
+  }
+
   const result = await requireNimiRuntime({
     feature: 'Save Spliit Groups to Nimi PC',
     action: 'storage',
@@ -66,8 +80,9 @@ export async function saveGroupsToNimiPc(groups: Group[]): Promise<NimiSaveResul
   const savedAt = new Date().toISOString();
   const rawPayload = {
     schema: 'spliit/v1',
+    ownerViewKey: result.scope.viewKey,
     savedAt,
-    groups: serializeGroups(groups),
+    groups: serializeGroups(realGroups),
   };
   const normalized = JSON.parse(JSON.stringify(rawPayload));
   const doc = await result.scope.client.storage.writeJson(NIMI_PC_GROUPS_PATH, normalized);
@@ -75,6 +90,7 @@ export async function saveGroupsToNimiPc(groups: Group[]): Promise<NimiSaveResul
     status: 'saved',
     sizeBytes: doc.sizeBytes,
     savedAt,
+    savedCount: realGroups.length,
   };
 }
 
@@ -94,12 +110,13 @@ export async function loadGroupsFromNimiPc(): Promise<NimiLoadResult> {
     }
     const record = value as Record<string, unknown>;
     const groups = deserializeGroups(record.groups);
-    if (!groups || groups.length === 0) {
+    const realGroups = groups ? filterRealGroups(groups) : [];
+    if (realGroups.length === 0) {
       return { status: 'not-found' };
     }
     return {
       status: 'loaded',
-      groups,
+      groups: realGroups,
       savedAt: typeof record.savedAt === 'string' ? record.savedAt : undefined,
     };
   } catch (error) {

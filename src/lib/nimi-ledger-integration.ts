@@ -4,12 +4,16 @@ import {
   type NimiRequireRuntimeOptions,
   type NimiRequireRuntimeResult,
 } from '@nimiplatform/app-shell';
+import { isDemoGroup } from './store';
+import type { Group } from './types';
 
 export const EZBOOKKEEPING_LEDGER_INTEGRATION_ID =
   'io.github.nimiplatform.ezbookkeeping.ledger.v1';
 export const EZBOOKKEEPING_RECORD_OPERATION = 'ledger.record_transaction';
 
 export interface SendSettlementToLedgerInput {
+  /** Authoritative group metadata — demo groups are fail-closed blocked here! */
+  readonly group: Pick<Group, 'id' | 'isDemo' | 'origin'>;
   readonly amountMajor: number;
   readonly currencyCode: string;
   readonly comment: string;
@@ -35,6 +39,7 @@ export interface RecordedLedgerEntry {
 
 export type SendSettlementToLedgerOutcome =
   | { readonly status: 'completed'; readonly entry: RecordedLedgerEntry }
+  | { readonly status: 'blocked-demo'; readonly message: string }
   | { readonly status: 'connection-required' }
   | { readonly status: 'provider-unavailable'; readonly message: string }
   | { readonly status: 'permission-required'; readonly message: string }
@@ -45,6 +50,16 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function sendSettlementToEzBookkeeping(
   input: SendSettlementToLedgerInput,
 ): Promise<SendSettlementToLedgerOutcome> {
+  // CRITICAL FAIL-CLOSED GUARD: Demo preview groups/records MUST NEVER reach
+  // ezBookkeeping or any real ledger integration!
+  if (isDemoGroup(input.group)) {
+    return {
+      status: 'blocked-demo',
+      message:
+        'Demo preview records are isolated and cannot be sent to ezBookkeeping. Create or connect a real group first.',
+    };
+  }
+
   const requireFn = input.requireRuntimeFn ?? requireNimiRuntime;
   const guard = await requireFn({
     feature: 'Record in ezBookkeeping',

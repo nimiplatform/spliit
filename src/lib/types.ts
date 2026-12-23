@@ -2,6 +2,14 @@ import type currencyData from './currency-data.json';
 
 export type Locale = keyof typeof currencyData;
 
+export type GroupOrigin = 'demo' | 'local' | 'remote';
+
+export interface RemoteGroupSource {
+  serverUrl: string;
+  remoteGroupId: string;
+  lastSyncedAt?: string;
+}
+
 export const SplitMode = {
   EVENLY: 'EVENLY',
   BY_SHARES: 'BY_SHARES',
@@ -92,6 +100,12 @@ export interface Group {
   createdAt: Date;
   activeParticipantId?: string | null;
   isFavorite?: boolean;
+  /** Strict isolation flag: true ONLY for demo/sample preview groups. */
+  isDemo?: boolean;
+  /** Distinguishes demo preview, device-local real group, and self-hosted Spliit server group. */
+  origin?: GroupOrigin;
+  /** Present when `origin === 'remote'` (connected to a real self-hosted Spliit `/api/trpc` server). */
+  remoteSource?: RemoteGroupSource | null;
 }
 
 export type GroupExpense = Expense;

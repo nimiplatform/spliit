@@ -8,11 +8,56 @@ import {
   type Expense,
   type ExpensePaidFor,
   type Group,
+  type GroupOrigin,
   type Participant,
+  type RemoteGroupSource,
 } from './types';
 
-export const STORAGE_KEY_GROUPS = 'nimi-spliit:v1:groups';
-export const STORAGE_KEY_ACTIVE_GROUP = 'nimi-spliit:v1:active-group-id';
+export const LEGACY_STORAGE_KEY_GROUPS = 'nimi-spliit:v1:groups';
+export const LEGACY_STORAGE_KEY_ACTIVE_GROUP = 'nimi-spliit:v1:active-group-id';
+export const DEMO_GROUP_ID = 'grp_tokyo_weekend';
+
+/**
+ * Returns storage keys strictly isolated per Nimi account view (`snapshot.view.viewKey`)
+ * versus unauthenticated guest preview (`viewKey === null`).
+ */
+export function storageKeysForView(viewKey: string | null): {
+  readonly groupsKey: string;
+  readonly activeGroupKey: string;
+} {
+  const scopeSegment =
+    viewKey && viewKey.trim()
+      ? `view:${encodeURIComponent(viewKey.trim())}`
+      : 'guest';
+  return {
+    groupsKey: `nimi-spliit:v2:${scopeSegment}:groups`,
+    activeGroupKey: `nimi-spliit:v2:${scopeSegment}:active-group-id`,
+  };
+}
+
+/**
+ * Fail-closed demo-group predicate.
+ * Any missing group, explicit `isDemo === true`, `origin === 'demo'`, or the
+ * built-in starter group ID (`grp_tokyo_weekend`) is strictly treated as demo.
+ */
+export function isDemoGroup(
+  group: Pick<Group, 'id' | 'isDemo' | 'origin'> | null | undefined,
+): boolean {
+  if (!group) return true;
+  return (
+    group.isDemo === true ||
+    group.origin === 'demo' ||
+    group.id === DEMO_GROUP_ID
+  );
+}
+
+/**
+ * Filters out all demo/sample groups, returning only real business groups
+ * (`origin === 'local' | 'remote'` and `isDemo !== true`).
+ */
+export function filterRealGroups(groups: readonly Group[]): Group[] {
+  return groups.filter((group) => !isDemoGroup(group));
+}
 
 export function makeId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -45,7 +90,7 @@ export function formatDateInputValue(date: Date): string {
 }
 
 export function createStarterGroups(): Group[] {
-  const groupId = 'grp_tokyo_weekend';
+  const groupId = DEMO_GROUP_ID;
   const alice: Participant = { id: 'p_alice', name: 'Alice', groupId };
   const bob: Participant = { id: 'p_bob', name: 'Bob', groupId };
   const carol: Participant = { id: 'p_carol', name: 'Carol', groupId };
@@ -149,7 +194,7 @@ export function createStarterGroups(): Group[] {
       id: groupId,
       name: 'Tokyo Weekend Trip',
       information:
-        'Shared travel ledger for our Tokyo weekend. Track meals, transit, and lodging, then settle up with minimum transfers.',
+        'Sample demo preview group. Isolated from real ledgers, ezBookkeeping, and Nimi PC backups.',
       currency: '¥',
       currencyCode: 'JPY',
       participants,
@@ -158,6 +203,9 @@ export function createStarterGroups(): Group[] {
       createdAt: dayOffset(2),
       activeParticipantId: alice.id,
       isFavorite: true,
+      isDemo: true,
+      origin: 'demo',
+      remoteSource: null,
     },
   ];
 }
@@ -180,49 +228,63 @@ export interface SerializedGroup {
   createdAt: string;
   activeParticipantId?: string | null;
   isFavorite?: boolean;
+  isDemo: boolean;
+  origin: GroupOrigin;
+  remoteSource?: RemoteGroupSource | null;
 }
 
-export function serializeGroups(groups: Group[]): SerializedGroup[] {
-  return groups.map((group) => ({
-    id: group.id,
-    name: group.name,
-    information: group.information ?? null,
-    currency: group.currency,
-    currencyCode: group.currencyCode ?? null,
-    participants: group.participants.map((p) => ({
-      id: p.id,
-      name: p.name,
-      groupId: group.id,
-    })),
-    expenses: group.expenses.map((exp) => ({
-      id: exp.id,
-      groupId: group.id,
-      expenseDate: exp.expenseDate.toISOString(),
-      title: exp.title,
-      categoryId: exp.categoryId,
-      amount: exp.amount,
-      originalAmount: exp.originalAmount ?? null,
-      originalCurrency: exp.originalCurrency ?? null,
-      conversionRate: exp.conversionRate ?? null,
-      paidById: exp.paidById,
-      paidFor: exp.paidFor.map((pf) => ({
-        participantId: pf.participantId,
-        shares: pf.shares,
+export function serializeGroups(groups: readonly Group[]): SerializedGroup[] {
+  return groups.map((group) => {
+    const demo = isDemoGroup(group);
+    const origin: GroupOrigin = demo
+      ? 'demo'
+      : group.origin === 'remote' && group.remoteSource
+        ? 'remote'
+        : 'local';
+    return {
+      id: group.id,
+      name: group.name,
+      information: group.information ?? null,
+      currency: group.currency,
+      currencyCode: group.currencyCode ?? null,
+      participants: group.participants.map((p) => ({
+        id: p.id,
+        name: p.name,
+        groupId: group.id,
       })),
-      isReimbursement: exp.isReimbursement,
-      splitMode: exp.splitMode,
-      createdAt: exp.createdAt.toISOString(),
-      notes: exp.notes ?? null,
-      recurrenceRule: exp.recurrenceRule ?? RecurrenceRule.NONE,
-    })),
-    activities: group.activities.map((act) => ({
-      ...act,
-      time: act.time.toISOString(),
-    })),
-    createdAt: group.createdAt.toISOString(),
-    activeParticipantId: group.activeParticipantId ?? null,
-    isFavorite: Boolean(group.isFavorite),
-  }));
+      expenses: group.expenses.map((exp) => ({
+        id: exp.id,
+        groupId: group.id,
+        expenseDate: exp.expenseDate.toISOString(),
+        title: exp.title,
+        categoryId: exp.categoryId,
+        amount: exp.amount,
+        originalAmount: exp.originalAmount ?? null,
+        originalCurrency: exp.originalCurrency ?? null,
+        conversionRate: exp.conversionRate ?? null,
+        paidById: exp.paidById,
+        paidFor: exp.paidFor.map((pf) => ({
+          participantId: pf.participantId,
+          shares: pf.shares,
+        })),
+        isReimbursement: exp.isReimbursement,
+        splitMode: exp.splitMode,
+        createdAt: exp.createdAt.toISOString(),
+        notes: exp.notes ?? null,
+        recurrenceRule: exp.recurrenceRule ?? RecurrenceRule.NONE,
+      })),
+      activities: group.activities.map((act) => ({
+        ...act,
+        time: act.time.toISOString(),
+      })),
+      createdAt: group.createdAt.toISOString(),
+      activeParticipantId: group.activeParticipantId ?? null,
+      isFavorite: Boolean(group.isFavorite),
+      isDemo: demo,
+      origin,
+      remoteSource: origin === 'remote' && group.remoteSource ? { ...group.remoteSource } : null,
+    };
+  });
 }
 
 function isValidSplitMode(value: unknown): value is SplitMode {
@@ -242,6 +304,20 @@ function isValidRecurrence(value: unknown): value is RecurrenceRule {
     value === RecurrenceRule.MONTHLY ||
     value === RecurrenceRule.YEARLY
   );
+}
+
+function sanitizeRemoteSource(raw: unknown): RemoteGroupSource | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.serverUrl !== 'string' || typeof r.remoteGroupId !== 'string') return null;
+  const serverUrl = r.serverUrl.trim();
+  const remoteGroupId = r.remoteGroupId.trim();
+  if (!serverUrl || !remoteGroupId) return null;
+  return {
+    serverUrl,
+    remoteGroupId,
+    ...(typeof r.lastSyncedAt === 'string' ? { lastSyncedAt: r.lastSyncedAt } : {}),
+  };
 }
 
 export function deserializeGroups(raw: unknown): Group[] | null {
@@ -358,6 +434,18 @@ export function deserializeGroups(raw: unknown): Group[] | null {
         ? record.activeParticipantId
         : participants[0].id;
 
+    // Fail-closed demo classification (migrates legacy unflagged grp_tokyo_weekend safely)
+    const isDemo =
+      record.id === DEMO_GROUP_ID ||
+      record.isDemo === true ||
+      record.origin === 'demo';
+    const remoteSource = !isDemo ? sanitizeRemoteSource(record.remoteSource) : null;
+    const origin: GroupOrigin = isDemo
+      ? 'demo'
+      : remoteSource
+        ? 'remote'
+        : 'local';
+
     groups.push({
       id: record.id as string,
       name: record.name as string,
@@ -370,18 +458,26 @@ export function deserializeGroups(raw: unknown): Group[] | null {
       createdAt: new Date(typeof record.createdAt === 'string' ? record.createdAt : Date.now()),
       activeParticipantId,
       isFavorite: Boolean(record.isFavorite),
+      isDemo,
+      origin,
+      remoteSource,
     });
   }
 
   return groups;
 }
 
-export function loadLocalGroups(): Group[] {
+export function loadLocalGroups(viewKey: string | null = null): Group[] {
   if (typeof window === 'undefined' || !window.localStorage) {
     return createStarterGroups();
   }
+  const { groupsKey } = storageKeysForView(viewKey);
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY_GROUPS);
+    let raw = window.localStorage.getItem(groupsKey);
+    // One-time safe migration from legacy un-namespaced v1 key ONLY into guest scope
+    if (!raw && viewKey === null) {
+      raw = window.localStorage.getItem(LEGACY_STORAGE_KEY_GROUPS);
+    }
     if (!raw) {
       return createStarterGroups();
     }
@@ -396,19 +492,23 @@ export function loadLocalGroups(): Group[] {
   }
 }
 
-export function saveLocalGroups(groups: Group[]): void {
+export function saveLocalGroups(groups: Group[], viewKey: string | null = null): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
+  const { groupsKey } = storageKeysForView(viewKey);
   try {
-    window.localStorage.setItem(STORAGE_KEY_GROUPS, JSON.stringify(serializeGroups(groups)));
+    window.localStorage.setItem(groupsKey, JSON.stringify(serializeGroups(groups)));
   } catch {
     // Ignore storage quota or private-mode errors gracefully.
   }
 }
 
-export function loadActiveGroupId(groups: Group[]): string {
+export function loadActiveGroupId(groups: Group[], viewKey: string | null = null): string {
   if (typeof window !== 'undefined' && window.localStorage) {
+    const { activeGroupKey } = storageKeysForView(viewKey);
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY_ACTIVE_GROUP);
+      const saved =
+        window.localStorage.getItem(activeGroupKey) ??
+        (viewKey === null ? window.localStorage.getItem(LEGACY_STORAGE_KEY_ACTIVE_GROUP) : null);
       if (saved && groups.some((g) => g.id === saved)) {
         return saved;
       }
@@ -419,10 +519,11 @@ export function loadActiveGroupId(groups: Group[]): string {
   return groups[0]?.id ?? '';
 }
 
-export function saveActiveGroupId(groupId: string): void {
+export function saveActiveGroupId(groupId: string, viewKey: string | null = null): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
+  const { activeGroupKey } = storageKeysForView(viewKey);
   try {
-    window.localStorage.setItem(STORAGE_KEY_ACTIVE_GROUP, groupId);
+    window.localStorage.setItem(activeGroupKey, groupId);
   } catch {
     // Ignore storage access errors.
   }
@@ -470,6 +571,9 @@ export function createNewGroup(input: UpsertGroupInput): Group {
     createdAt: new Date(),
     activeParticipantId: participants[0]?.id ?? null,
     isFavorite: false,
+    isDemo: false,
+    origin: 'local',
+    remoteSource: null,
   };
 }
 

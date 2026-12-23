@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
+  Globe,
   Moon,
   Plus,
   Receipt,
+  RefreshCw,
   Scale,
   Settings,
+  ShieldAlert,
   Sparkles,
   Star,
   Sun,
@@ -23,9 +26,15 @@ import { StatsTab } from './components/StatsTab';
 import type { Reimbursement } from './lib/balances';
 import { attachPassiveNimiLifecycle } from './lib/nimi-adapter';
 import {
+  createRemoteSpliitExpense,
+  deleteRemoteSpliitExpense,
+  fetchRemoteSpliitGroup,
+} from './lib/spliit-trpc-client';
+import {
   createNewGroup,
   createStarterGroups,
   deleteGroupExpense,
+  isDemoGroup,
   loadActiveGroupId,
   loadLocalGroups,
   saveActiveGroupId,
@@ -60,8 +69,11 @@ function resolveInitialDark(): boolean {
 }
 
 export function App() {
-  const [groups, setGroups] = useState<Group[]>(() => loadLocalGroups());
-  const [activeGroupId, setActiveGroupId] = useState<string>(() => loadActiveGroupId(groups));
+  const [activeViewKey, setActiveViewKey] = useState<string | null>(null);
+  const loadedViewKeyRef = useRef<string | null>(null);
+
+  const [groups, setGroups] = useState<Group[]>(() => loadLocalGroups(null));
+  const [activeGroupId, setActiveGroupId] = useState<string>(() => loadActiveGroupId(groups, null));
   const [activeTab, setActiveTab] = useState<TabId>('expenses');
   const [isDark, setIsDark] = useState<boolean>(() => resolveInitialDark());
 
@@ -72,17 +84,22 @@ export function App() {
   const [aiMode, setAiMode] = useState<AiAssistantMode>('parse');
   const [abortGenerationToken, setAbortGenerationToken] = useState(0);
   const [pcStorageStatus, setPcStorageStatus] = useState<string | null>(null);
+  const [remoteSyncBusy, setRemoteSyncBusy] = useState(false);
+  const [remoteSyncError, setRemoteSyncError] = useState<string | null>(null);
 
   const locale = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
 
-  // Persist groups locally on every change.
+  // Persist groups strictly inside the currently loaded account view scope (`activeViewKey`),
+  // preventing cross-account contamination during view switches.
   useEffect(() => {
-    saveLocalGroups(groups);
-  }, [groups]);
+    if (loadedViewKeyRef.current !== activeViewKey) return;
+    saveLocalGroups(groups, activeViewKey);
+  }, [groups, activeViewKey]);
 
   useEffect(() => {
-    if (activeGroupId) saveActiveGroupId(activeGroupId);
-  }, [activeGroupId]);
+    if (loadedViewKeyRef.current !== activeViewKey) return;
+    if (activeGroupId) saveActiveGroupId(activeGroupId, activeViewKey);
+  }, [activeGroupId, activeViewKey]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -93,10 +110,12 @@ export function App() {
     }
   }, [isDark]);
 
-  // Passive Nimi lifecycle listener:
+  // Passive App Shell 0.28.0 lifecycle listener:
   // - Never calls requireNimiRuntime on mount.
-  // - Never wipes local groups/expenses on transient disconnect (scope: null).
-  // - Only aborts in-flight AI streams on scope abort/disconnect, and clears Nimi PC status message on explicit sign-out/revocation.
+  // - Same-view transient disconnect keeps activeViewKey & all groups/drafts intact.
+  // - True sign-out, revocation (snapshot.revoked), or account switch (viewKey A -> B)
+  //   aborts in-flight AI/OCR work, clears private remote caches, and switches isolated
+  //   storage namespace WITHOUT ever deleting persisted local user groups.
   useEffect(() => {
     return attachPassiveNimiLifecycle({
       onAbortInFlightWork: () => {
@@ -104,6 +123,16 @@ export function App() {
       },
       onAccountSessionCleared: () => {
         setPcStorageStatus(null);
+        setRemoteSyncError(null);
+      },
+      onViewKeyChange: (nextViewKey) => {
+        const nextGroups = loadLocalGroups(nextViewKey);
+        const nextActiveId = loadActiveGroupId(nextGroups, nextViewKey);
+        loadedViewKeyRef.current = nextViewKey;
+        setActiveViewKey(nextViewKey);
+        setGroups(nextGroups);
+        setActiveGroupId(nextActiveId);
+        setRemoteSyncError(null);
       },
     });
   }, []);
@@ -118,13 +147,105 @@ export function App() {
     setGroups((prev) => prev.map((g) => (g.id === activeGroup.id ? updater(g) : g)));
   };
 
-  const handleSaveExpense = (input: UpsertExpenseInput) => {
+  const handleSyncRemoteGroup = (remoteGroup: Group) => {
+    setRemoteSyncError(null);
+    setGroups((prev) => {
+      const idx = prev.findIndex((g) => g.id === remoteGroup.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = {
+          ...remoteGroup,
+          isFavorite: prev[idx]!.isFavorite,
+          activeParticipantId: prev[idx]!.activeParticipantId ?? remoteGroup.activeParticipantId,
+        };
+        return next;
+      }
+      return [remoteGroup, ...prev];
+    });
+    setActiveGroupId(remoteGroup.id);
+    setGroupModalOpen(false);
+  };
+
+  const handleRefreshActiveRemoteGroup = async () => {
+    if (!activeGroup || activeGroup.origin !== 'remote' || !activeGroup.remoteSource) return;
+    setRemoteSyncBusy(true);
+    setRemoteSyncError(null);
+    try {
+      const refreshed = await fetchRemoteSpliitGroup({
+        serverUrl: activeGroup.remoteSource.serverUrl,
+        groupId: activeGroup.remoteSource.remoteGroupId,
+      });
+      handleSyncRemoteGroup(refreshed);
+    } catch (err) {
+      setRemoteSyncError(err instanceof Error ? err.message : 'Failed to refresh remote group.');
+    } finally {
+      setRemoteSyncBusy(false);
+    }
+  };
+
+  const handleSaveExpense = async (input: UpsertExpenseInput) => {
+    if (
+      activeGroup &&
+      activeGroup.origin === 'remote' &&
+      activeGroup.remoteSource &&
+      !input.id
+    ) {
+      setRemoteSyncBusy(true);
+      setRemoteSyncError(null);
+      try {
+        await createRemoteSpliitExpense({
+          serverUrl: activeGroup.remoteSource.serverUrl,
+          groupId: activeGroup.remoteSource.remoteGroupId,
+          input,
+          participantId: activeGroup.activeParticipantId ?? undefined,
+        });
+        const refreshed = await fetchRemoteSpliitGroup({
+          serverUrl: activeGroup.remoteSource.serverUrl,
+          groupId: activeGroup.remoteSource.remoteGroupId,
+        });
+        handleSyncRemoteGroup(refreshed);
+        setExpenseModalOpen(false);
+        setEditingExpense(null);
+      } catch (err) {
+        setRemoteSyncError(
+          err instanceof Error ? err.message : 'Failed to save expense to Spliit server.',
+        );
+      } finally {
+        setRemoteSyncBusy(false);
+      }
+      return;
+    }
+
     updateActiveGroup((g) => upsertGroupExpense(g, input));
     setExpenseModalOpen(false);
     setEditingExpense(null);
   };
 
-  const handleDeleteExpense = (expenseId: string) => {
+  const handleDeleteExpense = async (expenseId: string) => {
+    if (activeGroup && activeGroup.origin === 'remote' && activeGroup.remoteSource) {
+      setRemoteSyncBusy(true);
+      setRemoteSyncError(null);
+      try {
+        await deleteRemoteSpliitExpense({
+          serverUrl: activeGroup.remoteSource.serverUrl,
+          groupId: activeGroup.remoteSource.remoteGroupId,
+          expenseId,
+          participantId: activeGroup.activeParticipantId ?? undefined,
+        });
+        const refreshed = await fetchRemoteSpliitGroup({
+          serverUrl: activeGroup.remoteSource.serverUrl,
+          groupId: activeGroup.remoteSource.remoteGroupId,
+        });
+        handleSyncRemoteGroup(refreshed);
+      } catch (err) {
+        setRemoteSyncError(
+          err instanceof Error ? err.message : 'Failed to delete expense on Spliit server.',
+        );
+      } finally {
+        setRemoteSyncBusy(false);
+      }
+      return;
+    }
     updateActiveGroup((g) => deleteGroupExpense(g, expenseId));
   };
 
@@ -134,19 +255,17 @@ export function App() {
       activeGroup.participants.find((p) => p.id === reimbursement.from)?.name ?? 'Member';
     const toName =
       activeGroup.participants.find((p) => p.id === reimbursement.to)?.name ?? 'Member';
-    updateActiveGroup((g) =>
-      upsertGroupExpense(g, {
-        title: `Reimbursement: ${fromName} → ${toName}`,
-        amount: reimbursement.amount,
-        expenseDate: new Date(),
-        categoryId: 1,
-        paidById: reimbursement.from,
-        splitMode: SplitMode.EVENLY,
-        paidFor: [{ participantId: reimbursement.to, shares: 100 }],
-        isReimbursement: true,
-        notes: 'Recorded from suggested reimbursements.',
-      }),
-    );
+    void handleSaveExpense({
+      title: `Reimbursement: ${fromName} → ${toName}`,
+      amount: reimbursement.amount,
+      expenseDate: new Date(),
+      categoryId: 1,
+      paidById: reimbursement.from,
+      splitMode: SplitMode.EVENLY,
+      paidFor: [{ participantId: reimbursement.to, shares: 100 }],
+      isReimbursement: true,
+      notes: 'Recorded from suggested reimbursements.',
+    });
   };
 
   const handleCreateGroup = (input: UpsertGroupInput) => {
@@ -200,7 +319,10 @@ export function App() {
 
   const handleResetDemo = () => {
     const starter = createStarterGroups();
-    setGroups(starter);
+    setGroups((prev) => {
+      const others = prev.filter((g) => !isDemoGroup(g));
+      return [...starter, ...others];
+    });
     setActiveGroupId(starter[0].id);
     setActiveTab('expenses');
   };
@@ -211,6 +333,7 @@ export function App() {
   };
 
   if (!activeGroup) return null;
+  const activeIsDemo = isDemoGroup(activeGroup);
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -233,11 +356,12 @@ export function App() {
                 onChange={(e) => setActiveGroupId(e.target.value)}
                 aria-label="Select group"
                 data-testid="group-switcher"
-                className="max-w-[200px] truncate rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm font-medium outline-none focus:border-emerald-600"
+                className="max-w-[210px] truncate rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm font-medium outline-none focus:border-emerald-600"
               >
                 {groups.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.isFavorite ? '★ ' : ''}
+                    {isDemoGroup(g) ? '[Demo] ' : g.origin === 'remote' ? '[Server] ' : ''}
                     {g.name}
                   </option>
                 ))}
@@ -290,7 +414,7 @@ export function App() {
               </select>
             </label>
 
-            {/* On-demand AI Split Assistant trigger (static natural copy) */}
+            {/* On-demand AI Split Assistant trigger */}
             <button
               type="button"
               onClick={() => openAiAssistant('parse')}
@@ -315,12 +439,44 @@ export function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-5xl px-4 py-6">
+        {remoteSyncError && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+          >
+            {remoteSyncError}
+          </div>
+        )}
+
         {/* Group Header & Navigation Tabs */}
         <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
           <div className="min-w-0">
-            <h1 className="text-2xl font-bold tracking-tight" data-testid="active-group-title">
-              {activeGroup.name}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-bold tracking-tight" data-testid="active-group-title">
+                {activeGroup.name}
+              </h1>
+              {activeIsDemo && (
+                <span
+                  data-testid="demo-mode-badge"
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/70 bg-amber-100/80 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:border-amber-600/60 dark:bg-amber-950/60 dark:text-amber-200"
+                >
+                  <ShieldAlert className="h-3 w-3" />
+                  Demo Preview · Isolated
+                </span>
+              )}
+              {activeGroup.origin === 'remote' && activeGroup.remoteSource && (
+                <button
+                  type="button"
+                  disabled={remoteSyncBusy}
+                  onClick={() => void handleRefreshActiveRemoteGroup()}
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                >
+                  <Globe className="h-3 w-3" />
+                  <span>Self-Hosted Sync</span>
+                  <RefreshCw className={`h-3 w-3 ${remoteSyncBusy ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+            </div>
             {activeGroup.information && (
               <p className="mt-1 max-w-2xl text-sm text-[var(--text-muted)]">
                 {activeGroup.information}
@@ -368,7 +524,7 @@ export function App() {
               setEditingExpense(exp);
               setExpenseModalOpen(true);
             }}
-            onDeleteExpense={handleDeleteExpense}
+            onDeleteExpense={(id) => void handleDeleteExpense(id)}
             onOpenAiParser={() => openAiAssistant('parse')}
           />
         )}
@@ -379,6 +535,7 @@ export function App() {
             locale={locale}
             onMarkReimbursementPaid={handleMarkReimbursementPaid}
             onOpenSettlementAi={() => openAiAssistant('settlement')}
+            onCreateRealGroup={() => setGroupModalOpen(true)}
           />
         )}
 
@@ -395,6 +552,7 @@ export function App() {
             onDeleteGroup={handleDeleteGroup}
             onImportGroups={handleImportGroups}
             onReplaceAllGroups={handleReplaceAllGroups}
+            onSyncRemoteGroup={handleSyncRemoteGroup}
             onResetDemo={handleResetDemo}
             pcStorageStatus={pcStorageStatus}
             onSetPcStorageStatus={setPcStorageStatus}
@@ -412,12 +570,16 @@ export function App() {
             setExpenseModalOpen(false);
             setEditingExpense(null);
           }}
-          onSave={handleSaveExpense}
+          onSave={(input) => void handleSaveExpense(input)}
         />
       )}
 
       {groupModalOpen && (
-        <GroupModal onClose={() => setGroupModalOpen(false)} onCreate={handleCreateGroup} />
+        <GroupModal
+          onClose={() => setGroupModalOpen(false)}
+          onCreate={handleCreateGroup}
+          onConnectRemote={handleSyncRemoteGroup}
+        />
       )}
 
       {aiModalOpen && (
@@ -427,7 +589,7 @@ export function App() {
           initialMode={aiMode}
           abortGenerationToken={abortGenerationToken}
           onClose={() => setAiModalOpen(false)}
-          onApplyExpense={handleSaveExpense}
+          onApplyExpense={(input) => void handleSaveExpense(input)}
         />
       )}
     </div>
