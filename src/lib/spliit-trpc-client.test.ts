@@ -6,9 +6,12 @@ import {
   createRemoteSpliitExpense,
   createRemoteSpliitGroup,
   deleteRemoteSpliitExpense,
+  fetchRemoteSpliitBalances,
   fetchRemoteSpliitGroup,
   normalizeSpliitServerUrl,
   parseSpliitGroupTarget,
+  updateRemoteSpliitExpense,
+  updateRemoteSpliitGroup,
 } from './spliit-trpc-client';
 import { isDemoGroup } from './store';
 import { SplitMode } from './types';
@@ -92,6 +95,38 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
           return;
         }
 
+        if (req.method === 'POST' && reqUrl.pathname === '/api/trpc/groups.update') {
+          const body = await readBody();
+          const input = (body.json ?? body) as {
+            groupId: string;
+            groupFormValues: {
+              name: string;
+              information?: string;
+              currency: string;
+              currencyCode?: string;
+              participants: Array<{ id?: string; name: string }>;
+            };
+          };
+          const group = db.get(input.groupId);
+          if (!group) {
+            sendJson(404, { error: { json: { message: 'Group not found' } } });
+            return;
+          }
+          group.name = input.groupFormValues.name;
+          group.information = input.groupFormValues.information ?? '';
+          group.currency = input.groupFormValues.currency;
+          group.currencyCode = input.groupFormValues.currencyCode ?? null;
+          group.participants = input.groupFormValues.participants.map((p) => ({
+            id: p.id && p.id.trim() ? p.id : `${group.id}_p${seq++}`,
+            name: p.name,
+            groupId: group.id,
+          }));
+          sendJson(200, {
+            result: { data: { json: null, meta: { values: ['undefined'], v: 1 } } },
+          });
+          return;
+        }
+
         if (req.method === 'GET' && reqUrl.pathname === '/api/trpc/groups.get') {
           const rawInput = reqUrl.searchParams.get('input') || '{}';
           const parsed = JSON.parse(rawInput) as { json?: { groupId?: string } };
@@ -113,7 +148,31 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
           }
           const cursor = parsed.json?.cursor ?? 0;
           const limit = parsed.json?.limit ?? 100;
-          const slice = group.expenses.slice(cursor, cursor + limit);
+          const pMap = new Map(group.participants.map((p) => [p.id, p]));
+          // Emit authentic upstream Spliit 1.30.0 nested paidBy / paidFor / category shapes
+          const slice = group.expenses.slice(cursor, cursor + limit).map((exp) => ({
+            id: exp.id,
+            title: exp.title,
+            amount: exp.amount,
+            expenseDate: exp.expenseDate,
+            createdAt: exp.createdAt,
+            category: { id: exp.categoryId, grouping: 'General', name: 'Category' },
+            paidBy: {
+              id: exp.paidById,
+              name: pMap.get(exp.paidById)?.name ?? 'Member',
+            },
+            paidFor: exp.paidFor.map((pf) => ({
+              participant: {
+                id: pf.participantId,
+                name: pMap.get(pf.participantId)?.name ?? 'Member',
+              },
+              shares: pf.shares,
+            })),
+            isReimbursement: exp.isReimbursement,
+            splitMode: exp.splitMode,
+            notes: exp.notes,
+            recurrenceRule: exp.recurrenceRule,
+          }));
           sendJson(200, {
             result: {
               data: {
@@ -124,6 +183,33 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
                 },
               },
             },
+          });
+          return;
+        }
+
+        if (req.method === 'GET' && reqUrl.pathname === '/api/trpc/groups.balances.list') {
+          const rawInput = reqUrl.searchParams.get('input') || '{}';
+          const parsed = JSON.parse(rawInput) as { json?: { groupId?: string } };
+          const group = db.get(parsed.json?.groupId ?? '');
+          if (!group) {
+            sendJson(404, { error: { json: { message: 'Group not found' } } });
+            return;
+          }
+          const expensesForMath = group.expenses.map((exp) => ({
+            id: exp.id,
+            amount: exp.amount,
+            paidBy: { id: exp.paidById },
+            splitMode: exp.splitMode as SplitMode,
+            isReimbursement: exp.isReimbursement,
+            paidFor: exp.paidFor.map((pf) => ({
+              participant: { id: pf.participantId },
+              shares: pf.shares,
+            })),
+          }));
+          const balances = getBalances(expensesForMath);
+          const reimbursements = getSuggestedReimbursements(balances);
+          sendJson(200, {
+            result: { data: { json: { balances, reimbursements } } },
           });
           return;
         }
@@ -173,6 +259,54 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
           return;
         }
 
+        if (req.method === 'POST' && reqUrl.pathname === '/api/trpc/groups.expenses.update') {
+          const body = await readBody();
+          const input = (body.json ?? body) as {
+            groupId: string;
+            expenseId: string;
+            expenseFormValues: {
+              title: string;
+              amount: number;
+              expenseDate: string;
+              category: number;
+              paidBy: string;
+              paidFor: Array<{ participant: string; shares: number }>;
+              splitMode: string;
+              isReimbursement: boolean;
+              notes?: string;
+              recurrenceRule?: string;
+            };
+          };
+          const group = db.get(input.groupId);
+          if (!group) {
+            sendJson(404, { error: { json: { message: 'Group not found' } } });
+            return;
+          }
+          const idx = group.expenses.findIndex((e) => e.id === input.expenseId);
+          if (idx === -1) {
+            sendJson(404, { error: { json: { message: 'Expense not found' } } });
+            return;
+          }
+          group.expenses[idx] = {
+            ...group.expenses[idx]!,
+            title: input.expenseFormValues.title,
+            amount: input.expenseFormValues.amount,
+            expenseDate: input.expenseFormValues.expenseDate,
+            categoryId: input.expenseFormValues.category,
+            paidById: input.expenseFormValues.paidBy,
+            paidFor: input.expenseFormValues.paidFor.map((pf) => ({
+              participantId: pf.participant,
+              shares: pf.shares,
+            })),
+            isReimbursement: input.expenseFormValues.isReimbursement,
+            splitMode: input.expenseFormValues.splitMode,
+            notes: input.expenseFormValues.notes ?? '',
+            recurrenceRule: input.expenseFormValues.recurrenceRule ?? 'NONE',
+          };
+          sendJson(200, { result: { data: { json: { expenseId: input.expenseId } } } });
+          return;
+        }
+
         if (req.method === 'POST' && reqUrl.pathname === '/api/trpc/groups.expenses.delete') {
           const body = await readBody();
           const input = (body.json ?? body) as { groupId: string; expenseId: string };
@@ -219,21 +353,34 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
   });
 
   it('completes a real two-member shared group create -> expense -> sync -> balance -> delete round-trip over HTTP /api/trpc', async () => {
-    // Member A creates shared group on self-hosted Spliit server
-    const groupA = await createRemoteSpliitGroup({
+    // Member A creates shared group on self-hosted Spliit server, then adds Member B via groups.update
+    const initialGroup = await createRemoteSpliitGroup({
       serverUrl: baseUrl,
       input: {
         name: 'Kyoto Shared Trip',
         currencyCode: 'USD',
         currency: '$',
-        participants: [{ name: 'Alice' }, { name: 'Bob' }],
+        participants: [{ name: 'Alice' }],
+      },
+    });
+    const remoteGroupId = initialGroup.remoteSource!.remoteGroupId;
+    const aliceInitial = initialGroup.participants.find((p) => p.name === 'Alice')!;
+
+    const groupA = await updateRemoteSpliitGroup({
+      serverUrl: baseUrl,
+      groupId: remoteGroupId,
+      participantId: aliceInitial.id,
+      input: {
+        name: 'Kyoto Shared Trip',
+        currencyCode: 'USD',
+        currency: '$',
+        participants: [{ id: aliceInitial.id, name: 'Alice' }, { name: 'Bob' }],
       },
     });
 
     expect(isDemoGroup(groupA)).toBe(false);
     expect(groupA.origin).toBe('remote');
     expect(groupA.remoteSource?.serverUrl).toBe(baseUrl);
-    const remoteGroupId = groupA.remoteSource!.remoteGroupId;
     const alice = groupA.participants.find((p) => p.name === 'Alice')!;
     const bob = groupA.participants.find((p) => p.name === 'Bob')!;
 
@@ -257,11 +404,13 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
     });
     expect(exp1.expenseId).toMatch(/^srv_exp_/u);
 
-    // Member B opens shared URL, fetches group, and adds $40.00 (4000 cents) train tickets
+    // Member B opens shared URL, fetches group, adds $30.00 train tickets, then updates to $40.00
     const shareTarget = parseSpliitGroupTarget(`${baseUrl}/groups/${remoteGroupId}`);
     const fetchedForB = await fetchRemoteSpliitGroup(shareTarget);
     expect(fetchedForB.expenses).toHaveLength(1);
     expect(fetchedForB.expenses[0]!.title).toBe('Gion Dinner');
+    expect(fetchedForB.expenses[0]!.categoryId).toBe(8);
+    expect(fetchedForB.expenses[0]!.paidFor).toHaveLength(2);
 
     const exp2 = await createRemoteSpliitExpense({
       serverUrl: baseUrl,
@@ -269,6 +418,25 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
       participantId: bob.id,
       input: {
         title: 'Shinkansen Tickets',
+        amount: 3000,
+        expenseDate: '2026-12-22',
+        categoryId: 29,
+        paidById: bob.id,
+        splitMode: SplitMode.EVENLY,
+        paidFor: [
+          { participantId: alice.id, shares: 100 },
+          { participantId: bob.id, shares: 100 },
+        ],
+      },
+    });
+
+    await updateRemoteSpliitExpense({
+      serverUrl: baseUrl,
+      groupId: remoteGroupId,
+      expenseId: exp2.expenseId,
+      participantId: bob.id,
+      input: {
+        title: 'Shinkansen Tickets (Seat Upgrade)',
         amount: 4000,
         expenseDate: '2026-12-22',
         categoryId: 29,
@@ -281,17 +449,29 @@ describe('Real Self-Hosted Spliit /api/trpc HTTP Connector', () => {
       },
     });
 
-    // Re-sync and reconcile exact balances:
+    // Re-sync and reconcile exact balances (including verifying Bob's paidById & categoryId preserved!):
     // Alice paid 10000, share 7000 => +3000 ($30.00)
     // Bob paid 4000, share 7000 => -3000 (-$30.00)
     const synced = await fetchRemoteSpliitGroup({ serverUrl: baseUrl, groupId: remoteGroupId });
     expect(synced.expenses).toHaveLength(2);
+    const bobExp = synced.expenses.find((e) => e.id === exp2.expenseId)!;
+    expect(bobExp.title).toBe('Shinkansen Tickets (Seat Upgrade)');
+    expect(bobExp.paidById).toBe(bob.id);
+    expect(bobExp.categoryId).toBe(29);
+    expect(bobExp.paidFor.map((pf) => pf.participantId).sort()).toEqual([alice.id, bob.id].sort());
+
     const balances = getBalances(synced.expenses);
     expect(balances[alice.id]!.total).toBe(3000);
     expect(balances[bob.id]!.total).toBe(-3000);
 
     const transfers = getSuggestedReimbursements(balances);
     expect(transfers).toEqual([{ from: bob.id, to: alice.id, amount: 3000 }]);
+
+    const remoteBalances = await fetchRemoteSpliitBalances({
+      serverUrl: baseUrl,
+      groupId: remoteGroupId,
+    });
+    expect(remoteBalances.reimbursements).toEqual(transfers);
 
     // Delete expense on remote server and verify deletion persists
     await deleteRemoteSpliitExpense({

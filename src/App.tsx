@@ -29,6 +29,8 @@ import {
   createRemoteSpliitExpense,
   deleteRemoteSpliitExpense,
   fetchRemoteSpliitGroup,
+  updateRemoteSpliitExpense,
+  updateRemoteSpliitGroup,
 } from './lib/spliit-trpc-client';
 import {
   createNewGroup,
@@ -167,7 +169,14 @@ export function App() {
   };
 
   const handleRefreshActiveRemoteGroup = async () => {
-    if (!activeGroup || activeGroup.origin !== 'remote' || !activeGroup.remoteSource) return;
+    if (
+      !activeGroup ||
+      isDemoGroup(activeGroup) ||
+      activeGroup.origin !== 'remote' ||
+      !activeGroup.remoteSource
+    ) {
+      return;
+    }
     setRemoteSyncBusy(true);
     setRemoteSyncError(null);
     try {
@@ -186,19 +195,29 @@ export function App() {
   const handleSaveExpense = async (input: UpsertExpenseInput) => {
     if (
       activeGroup &&
+      !isDemoGroup(activeGroup) &&
       activeGroup.origin === 'remote' &&
-      activeGroup.remoteSource &&
-      !input.id
+      activeGroup.remoteSource
     ) {
       setRemoteSyncBusy(true);
       setRemoteSyncError(null);
       try {
-        await createRemoteSpliitExpense({
-          serverUrl: activeGroup.remoteSource.serverUrl,
-          groupId: activeGroup.remoteSource.remoteGroupId,
-          input,
-          participantId: activeGroup.activeParticipantId ?? undefined,
-        });
+        if (input.id) {
+          await updateRemoteSpliitExpense({
+            serverUrl: activeGroup.remoteSource.serverUrl,
+            groupId: activeGroup.remoteSource.remoteGroupId,
+            expenseId: input.id,
+            input,
+            participantId: activeGroup.activeParticipantId ?? undefined,
+          });
+        } else {
+          await createRemoteSpliitExpense({
+            serverUrl: activeGroup.remoteSource.serverUrl,
+            groupId: activeGroup.remoteSource.remoteGroupId,
+            input,
+            participantId: activeGroup.activeParticipantId ?? undefined,
+          });
+        }
         const refreshed = await fetchRemoteSpliitGroup({
           serverUrl: activeGroup.remoteSource.serverUrl,
           groupId: activeGroup.remoteSource.remoteGroupId,
@@ -222,7 +241,12 @@ export function App() {
   };
 
   const handleDeleteExpense = async (expenseId: string) => {
-    if (activeGroup && activeGroup.origin === 'remote' && activeGroup.remoteSource) {
+    if (
+      activeGroup &&
+      !isDemoGroup(activeGroup) &&
+      activeGroup.origin === 'remote' &&
+      activeGroup.remoteSource
+    ) {
       setRemoteSyncBusy(true);
       setRemoteSyncError(null);
       try {
@@ -276,7 +300,32 @@ export function App() {
     setGroupModalOpen(false);
   };
 
-  const handleUpdateGroup = (input: UpsertGroupInput) => {
+  const handleUpdateGroup = async (input: UpsertGroupInput) => {
+    if (
+      activeGroup &&
+      !isDemoGroup(activeGroup) &&
+      activeGroup.origin === 'remote' &&
+      activeGroup.remoteSource
+    ) {
+      setRemoteSyncBusy(true);
+      setRemoteSyncError(null);
+      try {
+        const refreshed = await updateRemoteSpliitGroup({
+          serverUrl: activeGroup.remoteSource.serverUrl,
+          groupId: activeGroup.remoteSource.remoteGroupId,
+          input,
+          participantId: activeGroup.activeParticipantId ?? undefined,
+        });
+        handleSyncRemoteGroup(refreshed);
+      } catch (err) {
+        setRemoteSyncError(
+          err instanceof Error ? err.message : 'Failed to update group on Spliit server.',
+        );
+      } finally {
+        setRemoteSyncBusy(false);
+      }
+      return;
+    }
     updateActiveGroup((g) => updateExistingGroup(g, input));
   };
 

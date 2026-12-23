@@ -191,14 +191,20 @@ interface RemoteGroupWire {
 
 interface RemoteExpenseWire {
   id: string;
-  groupId: string;
+  groupId?: string;
   title: string;
   amount: number;
   expenseDate: string | Date;
   createdAt?: string | Date;
+  category?: { id: number; grouping?: string; name?: string } | null;
   categoryId?: number;
-  paidById: string;
-  paidFor: Array<{ participantId: string; shares: number }>;
+  paidBy?: { id: string; name?: string } | null;
+  paidById?: string;
+  paidFor: Array<{
+    participant?: { id: string; name?: string } | null;
+    participantId?: string;
+    shares: number;
+  }>;
   isReimbursement?: boolean;
   splitMode?: string;
   notes?: string | null;
@@ -206,6 +212,11 @@ interface RemoteExpenseWire {
   originalAmount?: number | null;
   originalCurrency?: string | null;
   conversionRate?: number | string | null;
+}
+
+export interface RemoteSpliitBalancesResponse {
+  readonly balances: Record<string, { readonly paid: number; readonly paidFor: number; readonly total: number }>;
+  readonly reimbursements: Array<{ readonly from: string; readonly to: string; readonly amount: number }>;
 }
 
 function normalizeSplitMode(raw: unknown): SplitMode {
@@ -290,15 +301,26 @@ export async function fetchRemoteSpliitGroup(
   }
 
   const expenses: Expense[] = wireExpenses.map((e) => {
-    const paidBy = pMap.get(e.paidById) ?? participants[0]!;
+    const resolvedPaidById = e.paidBy?.id ?? e.paidById ?? '';
+    const paidBy = pMap.get(resolvedPaidById) ?? participants[0]!;
     const paidFor: ExpensePaidFor[] = (e.paidFor ?? [])
-      .filter((pf) => pMap.has(pf.participantId))
-      .map((pf) => ({
-        participantId: pf.participantId,
-        participant: pMap.get(pf.participantId)!,
-        shares: Math.round(Number(pf.shares) || 1),
-      }));
-    const categoryId = typeof e.categoryId === 'number' ? e.categoryId : 0;
+      .map((pf) => {
+        const pid = pf.participant?.id ?? pf.participantId ?? '';
+        const participant = pMap.get(pid);
+        if (!participant) return null;
+        return {
+          participantId: participant.id,
+          participant,
+          shares: Math.round(Number(pf.shares) || 1),
+        };
+      })
+      .filter((pf): pf is ExpensePaidFor => pf !== null);
+    const categoryId =
+      typeof e.category?.id === 'number'
+        ? e.category.id
+        : typeof e.categoryId === 'number'
+          ? e.categoryId
+          : 0;
     const convRate =
       e.conversionRate !== null && e.conversionRate !== undefined
         ? Number(e.conversionRate)
@@ -403,6 +425,80 @@ export async function createRemoteSpliitGroup(
 }
 
 /**
+ * Updates a real shared group (name, information, currency, participants) on a
+ * self-hosted Spliit server via `/api/trpc/groups.update` and fetches back its
+ * authoritative server state.
+ */
+export async function updateRemoteSpliitGroup(
+  options: SpliitTrpcOptions & {
+    readonly groupId: string;
+    readonly input: UpsertGroupInput;
+    readonly participantId?: string;
+  },
+): Promise<Group> {
+  const serverUrl = normalizeSpliitServerUrl(options.serverUrl);
+  const currencyCode = options.input.currencyCode?.trim().toUpperCase() || null;
+  const currency =
+    options.input.currency?.trim() || (currencyCode ? getCurrency(currencyCode).symbol : '$');
+  const participants = options.input.participants
+    .map((p) => ({
+      ...(p.id && p.id.trim() ? { id: p.id.trim() } : {}),
+      name: p.name.trim(),
+    }))
+    .filter((p) => p.name.length > 0);
+  if (participants.length === 0) {
+    throw new Error('Add at least one participant.');
+  }
+
+  await callTrpcMutation<unknown>(
+    'groups.update',
+    {
+      groupId: options.groupId,
+      ...(options.participantId ? { participantId: options.participantId } : {}),
+      groupFormValues: {
+        name: options.input.name.trim(),
+        information: options.input.information?.trim() || '',
+        currency,
+        ...(currencyCode ? { currencyCode } : {}),
+        participants,
+      },
+    },
+    undefined,
+    { ...options, serverUrl },
+  );
+
+  return fetchRemoteSpliitGroup({
+    ...options,
+    serverUrl,
+    groupId: options.groupId,
+  });
+}
+
+function buildRemoteExpenseFormValues(input: UpsertExpenseInput): Record<string, unknown> {
+  const expenseDate = toUtcDateOnly(input.expenseDate);
+  return {
+    expenseDate: expenseDate.toISOString(),
+    title: input.title.trim(),
+    category: input.categoryId,
+    amount: Math.round(input.amount),
+    paidBy: input.paidById,
+    paidFor: input.paidFor.map((pf) => ({
+      participant: pf.participantId,
+      shares: Math.round(pf.shares),
+    })),
+    splitMode: input.splitMode,
+    isReimbursement: Boolean(input.isReimbursement),
+    saveDefaultSplittingOptions: false,
+    documents: [],
+    notes: input.notes?.trim() || '',
+    recurrenceRule: input.recurrenceRule ?? RecurrenceRule.NONE,
+    ...(input.originalAmount != null ? { originalAmount: input.originalAmount } : {}),
+    ...(input.originalCurrency ? { originalCurrency: input.originalCurrency } : {}),
+    ...(input.conversionRate != null ? { conversionRate: String(input.conversionRate) } : {}),
+  };
+}
+
+/**
  * Creates a real expense on a self-hosted Spliit server via
  * `/api/trpc/groups.expenses.create`.
  */
@@ -414,34 +510,12 @@ export async function createRemoteSpliitExpense(
   },
 ): Promise<{ readonly expenseId: string }> {
   const serverUrl = normalizeSpliitServerUrl(options.serverUrl);
-  const expenseDate = toUtcDateOnly(options.input.expenseDate);
   const result = await callTrpcMutation<{ expenseId: string }>(
     'groups.expenses.create',
     {
       groupId: options.groupId,
       ...(options.participantId ? { participantId: options.participantId } : {}),
-      expenseFormValues: {
-        expenseDate: expenseDate.toISOString(),
-        title: options.input.title.trim(),
-        category: options.input.categoryId,
-        amount: Math.round(options.input.amount),
-        paidBy: options.input.paidById,
-        paidFor: options.input.paidFor.map((pf) => ({
-          participant: pf.participantId,
-          shares: Math.round(pf.shares),
-        })),
-        splitMode: options.input.splitMode,
-        isReimbursement: Boolean(options.input.isReimbursement),
-        saveDefaultSplittingOptions: false,
-        documents: [],
-        notes: options.input.notes?.trim() || '',
-        recurrenceRule: options.input.recurrenceRule ?? RecurrenceRule.NONE,
-        ...(options.input.originalAmount != null ? { originalAmount: options.input.originalAmount } : {}),
-        ...(options.input.originalCurrency ? { originalCurrency: options.input.originalCurrency } : {}),
-        ...(options.input.conversionRate != null
-          ? { conversionRate: String(options.input.conversionRate) }
-          : {}),
-      },
+      expenseFormValues: buildRemoteExpenseFormValues(options.input),
     },
     {
       'expenseFormValues.expenseDate': ['Date'],
@@ -452,6 +526,57 @@ export async function createRemoteSpliitExpense(
     throw new Error('Spliit server did not return an expenseId.');
   }
   return { expenseId: result.expenseId };
+}
+
+/**
+ * Updates an existing expense on a self-hosted Spliit server via
+ * `/api/trpc/groups.expenses.update`.
+ */
+export async function updateRemoteSpliitExpense(
+  options: SpliitTrpcOptions & {
+    readonly groupId: string;
+    readonly expenseId: string;
+    readonly input: UpsertExpenseInput;
+    readonly participantId?: string;
+  },
+): Promise<{ readonly expenseId: string }> {
+  const serverUrl = normalizeSpliitServerUrl(options.serverUrl);
+  const result = await callTrpcMutation<{ expenseId: string }>(
+    'groups.expenses.update',
+    {
+      groupId: options.groupId,
+      expenseId: options.expenseId,
+      ...(options.participantId ? { participantId: options.participantId } : {}),
+      expenseFormValues: buildRemoteExpenseFormValues(options.input),
+    },
+    {
+      'expenseFormValues.expenseDate': ['Date'],
+    },
+    { ...options, serverUrl },
+  );
+  if (!result.expenseId) {
+    throw new Error('Spliit server did not return an expenseId.');
+  }
+  return { expenseId: result.expenseId };
+}
+
+/**
+ * Fetches authoritative server-computed balances and suggested reimbursements
+ * from `/api/trpc/groups.balances.list`.
+ */
+export async function fetchRemoteSpliitBalances(
+  options: SpliitTrpcOptions & { readonly groupId: string },
+): Promise<RemoteSpliitBalancesResponse> {
+  const serverUrl = normalizeSpliitServerUrl(options.serverUrl);
+  const groupId = options.groupId.trim();
+  if (!groupId) {
+    throw new Error('Group ID is required.');
+  }
+  return callTrpcQuery<RemoteSpliitBalancesResponse>(
+    'groups.balances.list',
+    { groupId },
+    { ...options, serverUrl },
+  );
 }
 
 /**
