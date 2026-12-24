@@ -26,4 +26,4 @@ Split travel, roommate, and shared group expenses with exact minor-unit settleme
 ## Limits and help
 
 - Foreign-currency conversions use the exchange rate you enter per expense; live market rate fetching is not bundled so the app works reliably offline.
-- Based on the MIT-licensed [Spliit](https://github.com/spliit-app/spliit) project. Report issues or request improvements at [nimiplatform/spliit](https://github.com/nimiplatform/spliit/issues).
+- Based on the MIT-licensed [Spliit](https://github.com/spliit-app/spliit) project. Report issues or request improvements on the [Nimi issue tracker](https://github.com/nimiplatform/nimi/issues).

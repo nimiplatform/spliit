@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [spliit-app/spliit](https://github.com/spliit-app/spliit)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # Spliit (Nimi App Adaptation)
 
 Local-first Nimi App (`managed-web` + `web`) adaptation of **[Spliit](https://github.com/spliit-app/spliit)** for group travel, roommate, and shared AA expense splitting.

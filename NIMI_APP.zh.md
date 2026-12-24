@@ -27,4 +27,4 @@
 ## 使用说明与支持
 
 - 外币消费需手动填写参考汇率以保证离线可用，不会请求外部汇率接口。
-- 本应用基于 MIT 许可的开源项目 [Spliit](https://github.com/spliit-app/spliit) 适配。问题反馈与建议请前往 [nimiplatform/spliit](https://github.com/nimiplatform/spliit/issues)。
+- 本应用基于 MIT 许可的开源项目 [Spliit](https://github.com/spliit-app/spliit) 适配。问题反馈与建议请前往 [Nimi 问题反馈](https://github.com/nimiplatform/nimi/issues)。
